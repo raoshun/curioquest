@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CurioQuest まなぶ | scikit-learn 入門</title>
+<style>
+  :root { --ink:#4a3b2a; --line:#eeddc0; --btn-line:#d8b98c; --accent:#ffb74d; --accent-line:#e59a2f; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Hiragino Maru Gothic ProN", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+    margin: 0; background: #fff8ec; color: var(--ink); line-height: 1.7;
+  }
+  header {
+    display: flex; align-items: center; gap: .8rem; flex-wrap: wrap;
+    padding: .8rem 1.2rem; background: #fff; border-bottom: 2px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 1.15rem; margin: 0; flex: 1 1 auto; }
+  header .who { font-size: .85rem; color: #8a7a63; }
+  button {
+    font: inherit; padding: .45rem .9rem; border-radius: 12px; border: 2px solid var(--btn-line);
+    background: #fff; cursor: pointer; font-weight: bold; color: var(--ink);
+  }
+  button:hover { filter: brightness(.97); }
+  button.primary { background: var(--accent); border-color: var(--accent-line); }
+  button:disabled { opacity: .5; cursor: wait; }
+  button.run { padding: .2rem .7rem; font-size: .9rem; }
+  a { color: #b26a1d; }
+  #layout { display: flex; gap: 1rem; max-width: 1100px; margin: 1rem auto; padding: 0 1rem; align-items: flex-start; }
+  nav#lessons { flex: 0 0 220px; display: flex; flex-direction: column; gap: .4rem; position: sticky; top: 70px; }
+  nav#lessons button { text-align: left; font-size: .92rem; padding: .5rem .7rem; border-radius: 10px; }
+  nav#lessons button.active { background: var(--accent); border-color: var(--accent-line); }
+  nav#lessons button .done { color: #4c9a3f; font-weight: bold; }
+  main { flex: 1 1 auto; min-width: 0; }
+  .card { background: #fff; border: 2px solid var(--line); border-radius: 16px; padding: 1rem 1.2rem; margin-bottom: 1rem; }
+  .lesson-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+  .lesson-head h2 { margin: 0; font-size: 1.2rem; flex: 1 1 auto; }
+  .objective { background: #fff3d6; border-radius: 12px; padding: .5rem .8rem; margin-top: .5rem; font-size: .95rem; }
+  .cell { border: 1.5px solid var(--line); border-radius: 12px; margin: .9rem 0; background: #fffdf6; overflow: hidden; }
+  .cell.markdown { padding: .3rem 1rem; background: transparent; border: none; margin: .6rem 0; }
+  .cell.markdown h1 { font-size: 1.25rem; } .cell.markdown h2 { font-size: 1.1rem; } .cell.markdown h3 { font-size: 1rem; }
+  .cell.markdown code { background: #f3e7d2; border-radius: 5px; padding: 0 .3em; font-size: .92em; }
+  .cell.markdown pre { background: #fbf3e2; border-radius: 8px; padding: .5rem .7rem; overflow-x: auto; }
+  .cell.markdown pre code { background: none; padding: 0; }
+  .code-row { display: flex; gap: .5rem; padding: .4rem .5rem .1rem .8rem; align-items: flex-start; }
+  .prompt { flex: 0 0 5.2rem; font-family: ui-monospace, monospace; font-size: .8rem; color: #8a7a63; text-align: right; padding-top: .55rem; }
+  .cell.running .prompt { color: #c2762b; animation: cqblink 1s infinite; }
+  @keyframes cqblink { 50% { opacity: .35; } }
+  .code-area { flex: 1 1 auto; min-width: 0; }
+  .code-area textarea {
+    width: 100%; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .92rem;
+    border: 1.5px solid var(--line); border-radius: 10px; padding: .55rem .7rem; resize: none;
+    background: #fff; color: var(--ink); line-height: 1.55; overflow: hidden; min-height: 2.6rem; tab-size: 4;
+  }
+  .code-area textarea:focus { outline: 2px solid var(--accent); border-color: var(--accent-line); }
+  .cell-actions { display: flex; gap: .4rem; margin-top: .3rem; align-items: center; }
+  .output { margin: .3rem .5rem .6rem 6rem; }
+  .output pre { margin: 0 0 .4rem; padding: .5rem .7rem; border-radius: 8px; font-size: .88rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+  .output .stdout { background: #f7f2e6; }
+  .output .result { background: #fdf6ff; border: 1px solid #e6d4ef; }
+  .output .stderr, .output .error { background: #ffefef; color: #a33; border: 1px solid #f0c8c8; }
+  .output img { max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; margin-bottom: .4rem; }
+  #notice { display: none; background: #fff3d6; border: 2px solid var(--accent-line); border-radius: 12px;
+    padding: .6rem .9rem; margin-bottom: 1rem; }
+  #loading { text-align: center; padding: 3rem 1rem; color: #8a7a63; }
+  @media (max-width: 760px) {
+    #layout { flex-direction: column; }
+    nav#lessons { position: static; flex-direction: row; flex-wrap: wrap; }
+    .prompt { flex-basis: 4rem; }
+    .output { margin-left: .5rem; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>📓 CurioQuest まなぶ <span style="font-weight:normal;font-size:.9rem">scikit-learn ではじめる 機械学習</span></h1>
+  <span class="who" id="sessionInfo">ようこそ！</span>
+  <button id="resetBtn" title="変数をすべて消してレッスン1からやり直す">🔄 リセット</button>
+  <a href="/"><button title="こどもホームへ戻る">🏠 ホーム</button></a>
+</header>
+
+<div id="layout">
+  <nav id="lessons" aria-label="レッスン一覧"></nav>
+  <main>
+    <div id="notice"></div>
+    <div id="content"><div id="loading">まなびの したようを ととのえています…</div></div>
+  </main>
+</div>
+
+<script>
+"use strict";
+// ---- 状態 ----
+const API = "/api/learning";
+const SESSION_KEY = "curioquest.learn.sessionId";
+let course = null;          // カリキュラム (GET /curriculum)
+let sessionId = null;       // カーネルセッション
+let cellNo = 0;             // 直近で完了したセル番号 (In[n] 表示用)
+let currentLesson = 0;      // 表示中のレッスン
+let running = false;        // セル実行中はほかの実行を止める
+const lessonDone = new Set(); // 1つ以上セルを実行したレッスン
+
+// ---- 小さなマークダウンレンダラ (見出し/強調/コード/リスト/リンク) ----
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function inline(s) {
+  s = esc(s);
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
+function renderMarkdown(src) {
+  const out = [];
+  let inCode = false, listType = null;
+  const closeList = () => { if (listType) { out.push(listType === "ul" ? "</ul>" : "</ol>"); listType = null; } };
+  for (const raw of src.split("\n")) {
+    if (raw.trim().startsWith("```")) {
+      closeList();
+      out.push(inCode ? "</code></pre>" : "<pre><code>");
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) { out.push(esc(raw) + "\n"); continue; }
+    const line = raw.trimEnd();
+    let m;
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
+      closeList();
+      const n = m[1].length;
+      out.push("<h" + n + ">" + inline(m[2]) + "</h" + n + ">");
+    } else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) {
+      if (listType !== "ul") { closeList(); out.push("<ul>"); listType = "ul"; }
+      out.push("<li>" + inline(m[1]) + "</li>");
+    } else if ((m = line.match(/^\s*\d+\.\s+(.*)$/))) {
+      if (listType !== "ol") { closeList(); out.push("<ol>"); listType = "ol"; }
+      out.push("<li>" + inline(m[1]) + "</li>");
+    } else if (line.trim() === "") {
+      closeList();
+    } else {
+      closeList();
+      out.push('<p style="margin:.35rem 0">' + inline(line) + "</p>");
+    }
+  }
+  closeList();
+  if (inCode) out.push("</code></pre>");
+  return out.join("");
+}
+
+// ---- API 呼び出し ----
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    let detail = res.status + " " + res.statusText;
+    try { const j = await res.json(); if (j.detail) detail = j.detail; } catch (e) { /* ignore */ }
+    throw new Error(detail);
+  }
+  return res.status === 204 ? null : res.json();
+}
+const jpost = (path, body) => api(path, {
+  method: "post", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+});
+
+function showNotice(text) {
+  const n = document.getElementById("notice");
+  if (!text) { n.style.display = "none"; return; }
+  n.textContent = text;
+  n.style.display = "block";
+}
+
+// ---- セッション (ブラウザを開き直しても同じカーネルに変数が残る) ----
+async function ensureSession() {
+  const saved = localStorage.getItem(SESSION_KEY);
+  if (saved) {
+    try {
+      const info = await api(API + "/sessions/" + saved);
+      sessionId = info.id;
+      cellNo = info.cellCount;
+      return;
+    } catch (e) { localStorage.removeItem(SESSION_KEY); }
+  }
+  const info = await jpost(API + "/sessions", {});
+  sessionId = info.id;
+  cellNo = 0;
+  localStorage.setItem(SESSION_KEY, sessionId);
+}
+
+function updateSessionInfo() {
+  document.getElementById("sessionInfo").textContent =
+    "これまでに " + cellNo + " セル うんよう したよ";
+}
+
+// ---- レンダリング ----
+function buildNav() {
+  const nav = document.getElementById("lessons");
+  nav.innerHTML = "";
+  course.lessons.forEach((lesson, i) => {
+    const b = document.createElement("button");
+    const mark = lessonDone.has(i) ? ' <span class="done">✔</span>' : "";
+    b.innerHTML = (i + 1) + ". " + esc(lesson.title) + mark;
+    if (i === currentLesson) b.classList.add("active");
+    b.addEventListener("click", () => { currentLesson = i; renderLesson(); });
+    nav.appendChild(b);
+  });
+}
+
+function renderOutputs(pane, data) {
+  pane.innerHTML = "";
+  const add = (cls, text) => {
+    const pre = document.createElement("pre");
+    pre.className = cls;
+    pre.textContent = text.endsWith("\n") ? text.slice(0, -1) : text;
+    pane.appendChild(pre);
+  };
+  if (data.stdout) add("stdout", data.stdout);
+  if (data.stderr) add("stderr", data.stderr);
+  for (const img of data.images || []) {
+    const el = document.createElement("img");
+    el.alt = "グラフ";
+    el.src = "data:image/png;base64," + img;
+    pane.appendChild(el);
+  }
+  if (data.result) add("result", data.result);
+  if (!data.ok && data.error) add("error", data.error);
+}
+
+function renderLesson() {
+  buildNav();
+  const lesson = course.lessons[currentLesson];
+  const main = document.getElementById("content");
+  main.innerHTML = "";
+
+  const head = document.createElement("div");
+  head.className = "card";
+  head.innerHTML =
+    '<div class="lesson-head">' +
+    "<h2>レッスン " + (currentLesson + 1) + ": " + esc(lesson.title) + "</h2>" +
+    '<button class="primary" id="runAll">▶ このレッスンを ぜんぶ 実行</button>' +
+    "</div>" +
+    '<div class="objective">🎯 ' + esc(lesson.objective) + "</div>" +
+    '<p style="font-size:.9rem;color:#8a7a63;margin:.5rem 0 0">' +
+    "まえの レッスンの あたいは この カーネルに そのまま のこって いるよ。エラーが でたら ▶ を おして なおり ためしを しよう。</p>";
+  main.appendChild(head);
+
+  const codeCells = [];
+  lesson.cells.forEach((cell, idx) => {
+    const el = document.createElement("div");
+    el.className = "cell " + cell.kind;
+    if (cell.kind === "markdown") {
+      el.innerHTML = renderMarkdown(cell.source);
+      main.appendChild(el);
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "code-row";
+    const prompt = document.createElement("div");
+    prompt.className = "prompt";
+    prompt.textContent = "In [ ]:";
+    const areaWrap = document.createElement("div");
+    areaWrap.className = "code-area";
+    const ta = document.createElement("textarea");
+    ta.rows = 1;
+    ta.spellcheck = false;
+    ta.value = cell.source;
+    ta.setAttribute("aria-label", "レッスン" + (currentLesson + 1) + " セル" + (idx + 1));
+    const actions = document.createElement("div");
+    actions.className = "cell-actions";
+    const runBtn = document.createElement("button");
+    runBtn.className = "run";
+    runBtn.textContent = "▶ じっこう";
+    actions.appendChild(runBtn);
+    areaWrap.appendChild(ta);
+    areaWrap.appendChild(actions);
+    row.appendChild(prompt);
+    row.appendChild(areaWrap);
+    el.appendChild(row);
+    const pane = document.createElement("div");
+    pane.className = "output";
+    el.appendChild(pane);
+    main.appendChild(el);
+
+    const autosize = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+    ta.addEventListener("input", autosize);
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); runBtn.click(); }
+    });
+    runBtn.addEventListener("click", () => runCell(el, prompt, runBtn, pane));
+    codeCells.push({ el, prompt, runBtn, pane });
+    requestAnimationFrame(autosize);
+  });
+
+  document.getElementById("runAll").addEventListener("click", async () => {
+    for (const c of codeCells) {
+      // 1つ失敗したら自動実行は止める (つづく セルまで こわれるのを ふせる)
+      const ok = await runCell(c.el, c.prompt, c.runBtn, c.pane, true); // eslint-disable-line no-await-in-loop
+      if (!ok) break;
+    }
+  });
+}
+
+// ---- セル実行 ----
+async function runCell(el, promptEl, runBtn, pane, quietQueue) {
+  if (running) { if (!quietQueue) showNotice("まえの セルが おわってから じてしてね"); return false; }
+  running = true;
+  el.classList.add("running");
+  runBtn.disabled = true;
+  const ta = el.querySelector("textarea");
+  const code = ta.value.trim();
+  if (!code) { running = false; el.classList.remove("running"); runBtn.disabled = false; return false; }
+  try {
+    const data = await jpost(API + "/sessions/" + sessionId + "/execute", { code });
+    if (typeof data.cellNo === "number") {
+      cellNo = data.cellNo;
+      promptEl.textContent = "In [" + cellNo + "]:";
+      lessonDone.add(currentLesson);
+    }
+    renderOutputs(pane, data);
+    updateSessionInfo();
+    return !!data.ok;
+  } catch (err) {
+    renderOutputs(pane, { ok: false, error: String(err.message || err), stdout: "", stderr: "", images: [] });
+    if (String(err.message).indexOf("セッションが見つからない") >= 0) {
+      localStorage.removeItem(SESSION_KEY);
+      showNotice("セッションが きれて しまったよ。ページを さいよみこみ してね。");
+    }
+    return false;
+  } finally {
+    running = false;
+    el.classList.remove("running");
+    runBtn.disabled = false;
+    buildNav();
+  }
+}
+
+// ---- リセット ----
+document.getElementById("resetBtn").addEventListener("click", async () => {
+  if (!sessionId) return;
+  if (!confirm("べんすう（変数）を ぜんぶ けして、レッスン1から やりなおす？")) return;
+  try {
+    const info = await jpost(API + "/sessions/" + sessionId + "/reset", {});
+    cellNo = info.cellCount;
+    lessonDone.clear();
+    updateSessionInfo();
+    renderLesson();
+    showNotice("リセット できたよ！ レッスン1から はじめよう。");
+  } catch (err) {
+    showNotice(String(err.message || err));
+  }
+});
+
+// ---- 起動 ----
+async function boot() {
+  try {
+    course = await api(API + "/curriculum");
+    await ensureSession();
+    updateSessionInfo();
+    renderLesson();
+  } catch (err) {
+    document.getElementById("content").innerHTML =
+      '<div class="card">まなびの よみこみに しっぱい したよ: ' + esc(String(err.message || err)) + "<br>" +
+      'がくしゅう パッケージが はいって いない ときは <code>uv sync --extra learn</code> を おこない じてして ね。</div>';
+  }
+}
+boot();
+</script>
+</body>
+</html>
