@@ -1,8 +1,8 @@
 """scikit-learn カリキュラム（learn/curriculum.py）のテスト。
 
-構造の妥当性に加えて、「全コードセルを上から順に実行したら成功する」ことを
-本物のカーネルで検証する。後のレッスンが前のレッスンの変数に依存して
-いる前提ごと保証するため、ここは必ず 1 カーネルで通す。
+構造の妥当性に加えて、「全コードセルを上から順に実行したら成功する」ことと、
+「各レッスンだけを実行しても成功する（= レッスンへ直接飛べる）」ことを
+本物のカーネルで検証する。
 """
 
 from __future__ import annotations
@@ -66,5 +66,25 @@ def test_all_code_cells_run_in_order() -> None:
         for lesson_id, cell in _code_cells():
             result = kernel.execute(cell.source)
             assert result.ok, f"{lesson_id} のセルが失敗: {result.error[:500]}"
+    finally:
+        kernel.close()
+
+
+@needs_sklearn
+@pytest.mark.parametrize("lesson", SKLEARN_COURSE.lessons, ids=lambda x: x.id)
+def test_lesson_runs_standalone(lesson) -> None:
+    """各レッスンだけをまっさらなカーネルで順実行しても成功すること。
+
+    UI ではレッスンタブから任意のレッスンへ直接飛べるので、
+    前のレッスンの変数に依存してはいけない（各レッスンが自己完結）。
+    """
+    kernel = PythonKernel(timeout_seconds=120.0)
+    kernel.start()
+    try:
+        for cell in lesson.cells:
+            if cell.kind != "code":
+                continue
+            result = kernel.execute(cell.source)
+            assert result.ok, f"{lesson.id} のセルが失敗: {result.error[:500]}"
     finally:
         kernel.close()

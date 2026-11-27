@@ -272,6 +272,11 @@ SKLEARN_COURSE = Course(
                 _code(
                     """
                     from sklearn.neighbors import KNeighborsClassifier
+                    from sklearn.datasets import load_iris
+
+                    # レッスン 2 を実行済みでも、もう 1 度読み込むだけで同じ状態になります。
+                    # （どのレッスンも単独で動くように、必要な準備は各自の先頭に書いています）
+                    iris = load_iris()
 
                     knn = KNeighborsClassifier(n_neighbors=3)
                     knn.fit(iris.data, iris.target)   # ここが「学習」！
@@ -353,7 +358,10 @@ SKLEARN_COURSE = Course(
                 _code(
                     """
                     from sklearn.model_selection import train_test_split
+                    from sklearn.datasets import load_iris
+                    import pandas as pd  # このレッスンの最後の比較表で使います
 
+                    iris = load_iris()  # 単独で実行できるよう、毎回同じデータを準備
                     X_train, X_test, y_train, y_test = train_test_split(
                         iris.data, iris.target, test_size=0.2, random_state=42,
                     )
@@ -372,6 +380,9 @@ SKLEARN_COURSE = Course(
                 ),
                 _code(
                     """
+                    from sklearn.neighbors import KNeighborsClassifier
+                    from sklearn.metrics import accuracy_score
+
                     knn2 = KNeighborsClassifier(n_neighbors=3)
                     knn2.fit(X_train, y_train)      # 訓練データだけを見せて学習
 
@@ -441,8 +452,20 @@ SKLEARN_COURSE = Course(
                 _code(
                     """
                     from sklearn.metrics import confusion_matrix
+                    from sklearn.datasets import load_iris
+                    from sklearn.model_selection import train_test_split
+                    from sklearn.neighbors import KNeighborsClassifier
+                    import pandas as pd
 
-                    # 前のレッスンで作った knn2 / X_test / y_test を使い回す
+                    # ここへ直接飛んできた人向けの下準備（レッスン 4 の状態を作ります。
+                    # 順番に実行してきた人にとっても同じ結果になるので、そのまま実行して OK）
+                    iris = load_iris()
+                    X_train, X_test, y_train, y_test = train_test_split(
+                        iris.data, iris.target, test_size=0.2, random_state=42,
+                    )
+                    knn2 = KNeighborsClassifier(n_neighbors=3)
+                    knn2.fit(X_train, y_train)
+
                     y_pred = knn2.predict(X_test)
                     cm = confusion_matrix(y_test, y_pred)
                     pd.DataFrame(
@@ -630,6 +653,16 @@ SKLEARN_COURSE = Course(
                     """
                     from sklearn.pipeline import Pipeline
                     from sklearn.preprocessing import StandardScaler
+                    from sklearn.datasets import load_iris
+                    from sklearn.model_selection import train_test_split
+                    from sklearn.neighbors import KNeighborsClassifier
+
+                    # ここへ直接飛んできた人向けの下準備（レッスン 4 の状態を作ります。
+                    # 順番に実行してきた人にとっても同じ結果になるので、そのまま実行して OK）
+                    iris = load_iris()
+                    X_train, X_test, y_train, y_test = train_test_split(
+                        iris.data, iris.target, test_size=0.2, random_state=42,
+                    )
 
                     model = Pipeline([
                         ('scale', StandardScaler()),   # 特徴量ごとに平均 0・標準偏差 1 に整える
