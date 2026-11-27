@@ -78,6 +78,22 @@ def test_plt_show_never_warns(kernel: PythonKernel) -> None:
     assert "non-interactive" not in result.stdout
 
 
+def test_japanese_plot_labels_do_not_warn(kernel: PythonKernel) -> None:
+    # グラフのタイトルや凡例に日本語を書いても、フォント欠落警告で
+    # 学習者の stderr が汚れないこと（レッスン 6 が依存している ）
+    result = kernel.execute(
+        "import matplotlib.pyplot as plt\n"
+        "fig, ax = plt.subplots()\n"
+        "ax.set_title('degree=20（暗記すぎ）')\n"
+        "ax.legend(['学習データ'])\n"
+        "fig.tight_layout()\n"
+        "plt.show()"
+    )
+    assert result.ok
+    assert len(result.images) == 1
+    assert "Missing from font" not in result.stderr
+
+
 def test_traceback_hides_kernel_internals(kernel: PythonKernel) -> None:
     result = kernel.execute("miwakanai_var")
     assert not result.ok

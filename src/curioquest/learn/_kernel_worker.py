@@ -42,7 +42,22 @@ def _setup_matplotlib(ns: dict) -> None:
     # プロットは実行後にまとめて PNG へ回収するため、Jupyter 風の plt.show() は
     # 何もしない（ Agg の「non-interactive」警告で学習者を混乱させない ）。
     plt.show = lambda *args, **kwargs: None
+    # グラフのタイトルや凡例に日本語を使えるようにする。既定の DejaVu Sans に
+    # CJK グリフが無いため、インストール済みの日本語フォントを検出して
+    # 先頭に追加する（無い環境では警告だけ出て通常どおり DejaVu で描画される ）。
+    _prefer_japanese_font(plt)
     ns["plt"] = plt
+
+
+def _prefer_japanese_font(plt) -> None:
+    try:
+        from matplotlib import font_manager
+    except ImportError:  # pragma: no cover - matplotlib が無いと話にならない
+        return
+    available = {f.name for f in font_manager.fontManager.ttflist}
+    preferred = "Noto Sans CJK JP"
+    if preferred in available and preferred not in plt.rcParams["font.family"]:
+        plt.rcParams["font.family"] = [preferred, *plt.rcParams["font.family"]]
 
 
 def _collect_figures() -> list[str]:
