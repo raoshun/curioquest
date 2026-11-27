@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from curioquest.api.deps import API, AppComponents, resolve_planner
 from curioquest.api.deps import cq as _cq
 from curioquest.api.deps import day_or_today as _day_or_today
+from curioquest.api.learning import add_learning_routes
 from curioquest.api.schemas import (
     CharacterOut,
     ChildCreate,
@@ -218,6 +219,11 @@ def create_app(components: AppComponents) -> FastAPI:
     def curio_page() -> FileResponse:
         """従来からの最小検証ページ。実機確認用の器具なので経路を変えて残した。"""
         return _file_in_static("assets/curio.html")
+
+    @app.get("/learn", include_in_schema=False)
+    def learn_page() -> FileResponse:
+        """scikit-learn 初学者向けのジャーナル風インタラクティブ学習画面。"""
+        return _file_in_static("learn.html")
 
     @app.get("/healthz")
     def healthz(request: Request) -> dict[str, str]:
@@ -470,5 +476,6 @@ def create_app(components: AppComponents) -> FastAPI:
 
     add_voice_routes(app)
     add_streaming_routes(app)
+    add_learning_routes(app)
 
     return app
