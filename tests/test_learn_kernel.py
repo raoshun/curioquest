@@ -68,6 +68,24 @@ def test_matplotlib_figure_becomes_image(kernel: PythonKernel) -> None:
     assert len(again.images) == 1
 
 
+@pytest.mark.skipif(importlib.util.find_spec("matplotlib") is None, reason="matplotlib がない")
+def test_plt_show_never_warns(kernel: PythonKernel) -> None:
+    # Jupyter 風の plt.show() は黙って効き、Agg の警告で出力が汚れない
+    result = kernel.execute("plt.plot([1, 2], [3, 4])\nplt.show()")
+    assert result.ok
+    assert len(result.images) == 1
+    assert result.stderr == ""
+    assert "non-interactive" not in result.stdout
+
+
+def test_traceback_hides_kernel_internals(kernel: PythonKernel) -> None:
+    result = kernel.execute("miwakanai_var")
+    assert not result.ok
+    assert "NameError" in result.error
+    assert "<cell" in result.error
+    assert "_kernel_worker" not in result.error
+
+
 def test_reset_namespace(kernel: PythonKernel) -> None:
     kernel.execute("y = 1")
     kernel.reset_namespace()

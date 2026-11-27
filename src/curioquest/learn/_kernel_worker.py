@@ -39,6 +39,9 @@ def _setup_matplotlib(ns: dict) -> None:
     except ImportError:
         return
     plt.rcParams["figure.autolayout"] = True
+    # プロットは実行後にまとめて PNG へ回収するため、Jupyter 風の plt.show() は
+    # 何もしない（ Agg の「non-interactive」警告で学習者を混乱させない ）。
+    plt.show = lambda *args, **kwargs: None
     ns["plt"] = plt
 
 
@@ -60,9 +63,24 @@ def _collect_figures() -> list[str]:
 
 
 def _format_error() -> str:
-    """直前の例外を traceback 文字列へ（セル名はファイル名に出ないよう整形済み）。"""
-    lines = traceback.format_exception(*sys.exc_info())
-    return "".join(lines).rstrip()
+    """直前の例外を traceback 文字列へ。カーネル内部のフレームは除き、学習者の
+    セル（ ``<cell N>`` ）だけのスタックして見せる。"""
+    exc = traceback.TracebackException(*sys.exc_info())
+    own = os.path.abspath(__file__)
+
+    def strip(sub: traceback.TracebackException, seen: set[int]) -> None:
+        if id(sub) in seen:
+            return
+        seen.add(id(sub))
+        sub.stack = traceback.StackSummary(
+            frame for frame in sub.stack if os.path.abspath(frame.filename or "") != own
+        )
+        for linked in (sub.__cause__, sub.__context__):
+            if linked is not None:
+                strip(linked, seen)
+
+    strip(exc, set())
+    return "".join(exc.format()).rstrip()
 
 
 def _display(value) -> str | None:
