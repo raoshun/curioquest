@@ -19,6 +19,11 @@ stt = [
     # 除去された（av 18 までは存在）。faster-whisper 側の追従まで上 Bound で守る。
     "av<19",
 ]
+learn = [
+    "scikit-learn>=1.5",
+    "matplotlib>=3.9",
+    "pandas>=2.2",
+]
 
 [project.scripts]
 curioquest-api = "curioquest.api.main:main"
