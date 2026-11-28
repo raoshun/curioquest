@@ -64,7 +64,7 @@ LLMは既存の推論サーバーを利用し、アプリケーション用コ�
 ```python
 class LLMProvider:
 
-    def generate_response(self, messages, schema=None):
+    def generate_response(self, messages):
         pass
 
     def evaluate_thinking(self, conversation):
@@ -79,6 +79,10 @@ class LLMProvider:
 
 例えば、対話には高速なモデルを使い、思考評価には少し高性能なモデルを使う構成も可能である。
 ただし、MVPではモデルを増やしすぎず、まずは単一モデルで成立するかを検証する。
+
+JSON など型付きの出力が必要な機能は `StructuredLLM.complete(output_model, ...)` を使い、
+PydanticAI の構造化出力と Pydantic モデルに検証を委ねる。アプリケーション独自の
+JSON 抽出・再試行パーサーは実装しない。
 
 ---
 
@@ -132,6 +136,10 @@ MVPで必要な主要テーブルを定義する。
 | GET | /api/children/{id}/stamps | スタンプ一覧 |
 | GET | /api/children/{id}/memories | Memory取得 |
 | GET | /api/parent/dashboard | 保護者ダッシュボード |
+| POST | /api/learning/advisor | 学習相談の応答 |
+| POST | /api/learning/courses | 動的コース作成ジョブの開始 |
+| GET | /api/learning/courses/jobs/{job_id} | 作成進捗の取得 |
+| GET | /api/learning/courses/{course_id} | 作成済みコースの取得 |
 
 音声認識については、フロントエンドから音声を送信するAPIを別途用意する。
 長時間の音声接続が必要になった場合は、WebSocketへの移行も検討する。

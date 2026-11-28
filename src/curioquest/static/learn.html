@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CurioQuest まなぶ | scikit-learn 入門</title>
+<title>CurioQuest まなぶ | Python ライブラリ実習</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>" />
 <style>
   :root { --ink:#4a3b2a; --line:#eeddc0; --btn-line:#d8b98c; --accent:#ffb74d; --accent-line:#e59a2f; }
@@ -64,6 +64,15 @@
   .output img { max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; margin-bottom: .4rem; }
   #notice { display: none; background: #fff3d6; border: 2px solid var(--accent-line); border-radius: 12px;
     padding: .6rem .9rem; margin-bottom: 1rem; }
+  #intake { margin-bottom: 1rem; }
+  #chatMessages { display: flex; flex-direction: column; gap: .55rem; margin: .7rem 0; }
+  .chat-message { white-space: pre-wrap; border-radius: 12px; padding: .55rem .8rem; max-width: 90%; }
+  .chat-message.assistant { background: #fff3d6; align-self: flex-start; }
+  .chat-message.user { background: #f3e7d2; align-self: flex-end; }
+  #chatForm { display: flex; gap: .5rem; }
+  #chatInput { flex: 1; min-width: 0; font: inherit; border: 1.5px solid var(--line); border-radius: 10px; padding: .5rem .7rem; }
+  #chatActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+  #courseProgress { color: #8a7a63; }
   #loading { text-align: center; padding: 3rem 1rem; color: #8a7a63; }
   @media (max-width: 760px) {
     #layout { flex-direction: column; }
@@ -75,7 +84,7 @@
 </head>
 <body>
 <header>
-  <h1>📓 CurioQuest まなぶ <span style="font-weight:normal;font-size:.9rem">scikit-learn ではじめる 機械学習</span></h1>
+  <h1>📓 CurioQuest まなぶ <span style="font-weight:normal;font-size:.9rem">Python ライブラリ実習</span></h1>
   <span class="who" id="sessionInfo">ようこそ！</span>
   <button id="resetBtn" title="変数をすべて消してレッスン1からやり直す">🔄 リセット</button>
   <a href="/"><button title="こどもホームへ戻る">🏠 ホーム</button></a>
@@ -84,6 +93,22 @@
 <div id="layout">
   <nav id="lessons" aria-label="レッスン一覧"></nav>
   <main>
+    <section id="intake" class="card" aria-labelledby="intakeTitle">
+      <h2 id="intakeTitle" style="margin:.1rem 0">何を作りたい？何を学びたい？</h2>
+      <p style="margin:.25rem 0">やりたいことや気になる Python ライブラリを教えてください。話しながら、あなた向けの実習コースを作ります。</p>
+      <div id="chatMessages" aria-live="polite">
+        <div class="chat-message assistant">こんにちは！Python でやってみたいことや、学びたいライブラリはある？</div>
+      </div>
+      <form id="chatForm">
+        <input id="chatInput" autocomplete="off" maxlength="4000" placeholder="例: pandasで売上データを集計したい" aria-label="学びたいこと">
+        <button id="sendMessage" class="primary" type="submit">送信</button>
+      </form>
+      <div id="chatActions">
+        <button id="createCourse" class="primary" hidden>この内容でコースを作る</button>
+        <button id="staticCourse">scikit-learn 入門を見る</button>
+        <span id="courseProgress" role="status"></span>
+      </div>
+    </section>
     <div id="notice"></div>
     <div id="content"><div id="loading">まなびの したようを ととのえています…</div></div>
   </main>
@@ -99,6 +124,8 @@ let sessionId = null;       // カーネルセッション
 let cellNo = 0;             // 直近で完了したセル番号 (In[n] 表示用)
 let currentLesson = 0;      // 表示中のレッスン
 let running = false;        // セル実行中はほかの実行を止める
+const advisorHistory = [];
+let advisorBrief = null;
 const lessonDone = new Set(); // 1つ以上セルを実行したレッスン
 
 // ---- 小さなマークダウンレンダラ (見出し/強調/コード/リスト/リンク) ----
@@ -168,6 +195,80 @@ function showNotice(text) {
   n.textContent = text;
   n.style.display = "block";
 }
+
+function addChatMessage(role, text) {
+  const message = document.createElement("div");
+  message.className = "chat-message " + role;
+  message.textContent = text;
+  document.getElementById("chatMessages").appendChild(message);
+  message.scrollIntoView({ block: "nearest" });
+}
+
+document.getElementById("chatForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text) return;
+  advisorHistory.push({ role: "user", content: text });
+  addChatMessage("user", text);
+  input.value = "";
+  const send = document.getElementById("sendMessage");
+  send.disabled = true;
+  try {
+    const turn = await jpost(API + "/advisor", { messages: advisorHistory.slice(-40) });
+    advisorHistory.push({ role: "assistant", content: turn.reply });
+    addChatMessage("assistant", turn.reply);
+    advisorBrief = turn.ready ? turn.brief : null;
+    document.getElementById("createCourse").hidden = !advisorBrief;
+  } catch (err) {
+    addChatMessage("assistant", "相談の送信に失敗しました: " + String(err.message || err));
+  } finally {
+    send.disabled = false;
+    input.focus();
+  }
+});
+
+document.getElementById("createCourse").addEventListener("click", async () => {
+  if (!advisorBrief) return;
+  const button = document.getElementById("createCourse");
+  const progress = document.getElementById("courseProgress");
+  button.disabled = true;
+  progress.textContent = "コースを設計しています…";
+  try {
+    const created = await jpost(API + "/courses", {
+      brief: advisorBrief,
+      messages: advisorHistory.slice(-40),
+    });
+    let job;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      job = await api(API + "/courses/jobs/" + encodeURIComponent(created.jobId));
+      progress.textContent = job.progress.stage || "教材を作成しています…";
+      if (job.status === "error") throw new Error(job.error || "コースを作成できませんでした");
+    } while (job.status === "running");
+    course = await api(API + "/courses/" + encodeURIComponent(job.courseId));
+    currentLesson = 0;
+    lessonDone.clear();
+    renderLesson();
+    progress.textContent = "コースができました！";
+    document.getElementById("content").scrollIntoView({ behavior: "smooth" });
+  } catch (err) {
+    progress.textContent = "コース作成に失敗しました: " + String(err.message || err);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("staticCourse").addEventListener("click", async () => {
+  try {
+    course = await api(API + "/curriculum");
+    currentLesson = 0;
+    renderLesson();
+    document.getElementById("content").scrollIntoView({ behavior: "smooth" });
+  } catch (err) {
+    showNotice("scikit-learn コースを読み込めませんでした: " + String(err.message || err));
+  }
+});
 
 // ---- セッション (ブラウザを開き直しても同じカーネルに変数が残る) ----
 async function ensureSession() {
