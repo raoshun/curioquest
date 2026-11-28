@@ -10,11 +10,11 @@ from curioquest.llm.base import (
     GeneratedMission,
     LLMError,
     LLMProvider,
-    SchemaParser,
     ThinkingEvaluation,
 )
 from curioquest.llm.fake import FakeLLM
 from curioquest.llm.openai_compat import OpenAICompatClient, OpenAICompatLLM
+from curioquest.llm.structured import FakeStructuredLLM, PydAIStructuredLLM, StructuredLLM
 
 __all__ = [
     "ChatMessage",
@@ -22,8 +22,10 @@ __all__ = [
     "GeneratedMission",
     "LLMError",
     "LLMProvider",
+    "FakeStructuredLLM",
     "OpenAICompatClient",
     "OpenAICompatLLM",
-    "SchemaParser",
+    "PydAIStructuredLLM",
+    "StructuredLLM",
     "ThinkingEvaluation",
 ]
