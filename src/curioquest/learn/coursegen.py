@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import threading
@@ -22,7 +23,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from curioquest.learn.curriculum import Cell, Course, Lesson
+from curioquest.llm.base import LLMError
 from curioquest.llm.structured import StructuredLLM
+
+logger = logging.getLogger(__name__)
 
 MIN_LESSONS = 3
 MAX_LESSONS = 8
@@ -270,6 +274,7 @@ class CourseGenerator:
         course_description: str,
         lesson_plans: Sequence[Mapping[str, str]],
         index: int,
+        attempts: int = 2,
     ) -> list[Cell]:
         structure = "\n".join(
             f"{'▶' if i == index else ' '} {i + 1}. {p['title']}: {p['objective']}"
@@ -284,13 +289,25 @@ class CourseGenerator:
                 _user_block("手本となるレッスン", _example_lesson()),
             ]
         )
-        output = self._llm.complete(
-            LessonCellsOutput,
-            system=lesson_system_prompt(library),
-            prompt=user,
-            temperature=0.5,
-        )
-        return [Cell(kind=cell.kind, source=cell.source) for cell in output.cells]
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                output = self._llm.complete(
+                    LessonCellsOutput,
+                    system=lesson_system_prompt(library),
+                    prompt=user,
+                    temperature=0.5,
+                )
+                return [Cell(kind=cell.kind, source=cell.source) for cell in output.cells]
+            except LLMError as exc:
+                last_error = exc
+                if attempt + 1 < attempts:
+                    logger.warning(
+                        "レッスン %d の生成に失敗、再試行する: %s",
+                        index + 1,
+                        exc,
+                    )
+        raise last_error  # pragma: no cover - attempts >= 1 なので必ず try を経る
 
 
 # ---------------------------------------------------------------------------

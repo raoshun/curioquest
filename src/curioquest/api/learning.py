@@ -197,7 +197,7 @@ def _generate_course_job(
         courses.update_job(job, status="done", course_id=course_id, stage="完了")
     except LLMError as exc:
         logger.warning("学習コース生成に失敗 job_id=%s: %s", job.id, exc)
-        courses.update_job(job, status="error", error="コースを作成できませんでした")
+        courses.update_job(job, status="error", error=f"コースを作成できませんでした: {exc}")
     except Exception:
         logger.exception("学習コース生成中に予期しないエラー job_id=%s", job.id)
         courses.update_job(

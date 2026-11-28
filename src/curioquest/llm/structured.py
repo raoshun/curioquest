@@ -41,7 +41,8 @@ class PydAIStructuredLLM:
         base_url: str | None = None,
         model_name: str | None = None,
         api_key: str | None = None,
-        timeout: float = 600.0,
+        timeout: float = 1800.0,
+        attempts: int = 2,
         model: Model | None = None,
     ) -> None:
         self._model = model or OpenAIChatModel(
@@ -52,6 +53,7 @@ class PydAIStructuredLLM:
             ),
         )
         self._timeout = timeout
+        self._attempts = max(1, attempts)
 
     def complete(
         self,
@@ -75,9 +77,10 @@ class PydAIStructuredLLM:
             retries=2,
         )
         try:
-            result = agent.run_sync(
+            result = self._run_with_retry(
+                agent,
                 prompt,
-                model_settings=ModelSettings(temperature=temperature, timeout=self._timeout),
+                temperature=temperature,
             )
         except ModelHTTPError as exc:
             raise LLMError(
@@ -87,6 +90,18 @@ class PydAIStructuredLLM:
         except (AgentRunError, httpx.HTTPError, TimeoutError) as exc:
             raise LLMError(f"構造化 LLM の応答を取得できません: {exc}") from exc
         return result.output
+
+    def _run_with_retry(self, agent: Agent, prompt: str, *, temperature: float):
+        """タイムアウト系の過渡的な失敗だけを限回リトリ一する。"""
+        for attempt in range(self._attempts):
+            try:
+                return agent.run_sync(
+                    prompt,
+                    model_settings=ModelSettings(temperature=temperature, timeout=self._timeout),
+                )
+            except (httpx.TimeoutException, TimeoutError):
+                if attempt + 1 >= self._attempts:
+                    raise
 
 
 class FakeStructuredLLM:

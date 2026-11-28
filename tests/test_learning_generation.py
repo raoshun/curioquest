@@ -14,6 +14,7 @@ from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
 from curioquest.learn.advisor import AdvisorReply, LearningAdvisor
 from curioquest.learn.coursegen import CourseGenerator, LessonCellsOutput, SyllabusOutput
+from curioquest.llm.base import LLMError
 from curioquest.llm.fake import FakeLLM
 from curioquest.llm.structured import FakeStructuredLLM
 
@@ -145,3 +146,22 @@ def test_learning_api_advises_generates_and_returns_course() -> None:
 def test_learning_api_rejects_unknown_course() -> None:
     client = TestClient(create_app(_database_components(FakeStructuredLLM())))
     assert client.get("/api/learning/courses/missing").status_code == 404
+
+
+def test_course_generator_retries_failed_lesson() -> None:
+    class _FlakyStructured(FakeStructuredLLM):
+        """1 回目のレッスン生成だけ失敗する LLM。"""
+
+        def __init__(self, responses: list) -> None:
+            super().__init__(responses)
+            self._failed_once = False
+
+        def complete(self, output_model, **kwargs):
+            if output_model is LessonCellsOutput and not self._failed_once:
+                self._failed_once = True
+                raise LLMError("構造化 LLM の応答を取得できません: Request timed out.")
+            return super().complete(output_model, **kwargs)
+
+    structured = _FlakyStructured([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
+    course = CourseGenerator(structured).generate(BRIEF, HISTORY)
+    assert len(course.lessons) == 3
