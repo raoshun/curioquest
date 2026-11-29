@@ -50,6 +50,7 @@ class AppComponents:
     stt: SpeechToText | None = None
     tts: TextToSpeech | None = None
     structured: StructuredLLM | None = None
+    db: Database | None = None
 
 
 def resolve_planner(components: AppComponents) -> MissionPlanner:
@@ -91,6 +92,7 @@ def build_components(settings: Settings | None = None) -> AppComponents:
         stt=stt,
         tts=tts,
         structured=structured_from_settings(resolved),
+        db=db,
     )
 
 

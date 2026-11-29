@@ -138,6 +138,7 @@ MVPで必要な主要テーブルを定義する。
 | GET | /api/parent/dashboard | 保護者ダッシュボード |
 | POST | /api/learning/advisor | 学習相談の応答 |
 | POST | /api/learning/courses | 動的コース作成ジョブの開始 |
+| GET | /api/learning/materials | 保存済み教材の一覧（内蔵コースが先頭） |
 | GET | /api/learning/courses/jobs/{job_id} | 作成進捗の取得 |
 | GET | /api/learning/courses/{course_id} | 作成済みコースの取得 |
 

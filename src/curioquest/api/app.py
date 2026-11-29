@@ -476,6 +476,6 @@ def create_app(components: AppComponents) -> FastAPI:
 
     add_voice_routes(app)
     add_streaming_routes(app)
-    add_learning_routes(app)
+    add_learning_routes(app, components)
 
     return app

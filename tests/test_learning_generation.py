@@ -14,6 +14,7 @@ from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
 from curioquest.learn.advisor import AdvisorReply, LearningAdvisor
 from curioquest.learn.coursegen import CourseGenerator, LessonCellsOutput, SyllabusOutput
+from curioquest.learn.materials import course_from_dict
 from curioquest.llm.base import LLMError
 from curioquest.llm.fake import FakeLLM
 from curioquest.llm.structured import FakeStructuredLLM
@@ -50,8 +51,10 @@ def _lesson_cells() -> dict:
     }
 
 
-def _database_components(structured: FakeStructuredLLM) -> AppComponents:
-    db = Database.in_memory()
+def _database_components(
+    structured: FakeStructuredLLM, db: Database | None = None
+) -> AppComponents:
+    db = db or Database.in_memory()
     db.init_schema()
     store = DataStore(db)
     family_id = seed_default_data(store)
@@ -61,6 +64,7 @@ def _database_components(structured: FakeStructuredLLM) -> AppComponents:
         engine=engine,
         family_id=family_id,
         structured=structured,
+        db=db,
     )
 
 
@@ -165,3 +169,48 @@ def test_course_generator_retries_failed_lesson() -> None:
     structured = _FlakyStructured([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
     course = CourseGenerator(structured).generate(BRIEF, HISTORY)
     assert len(course.lessons) == 3
+
+
+def test_materials_list_leads_with_builtin_course() -> None:
+    client = TestClient(create_app(_database_components(FakeStructuredLLM())))
+    response = client.get("/api/learning/materials")
+    assert response.status_code == 200
+    materials = response.json()["materials"]
+    assert materials[0]["id"] == "static"
+    assert materials[0]["static"] is True
+
+
+def test_generated_material_persists_across_restarts(tmp_path) -> None:
+    db_file = str(tmp_path / "materials.db")
+    structured = FakeStructuredLLM([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
+    client = TestClient(create_app(_database_components(structured, Database(db_file))))
+    created = client.post("/api/learning/courses", json={"brief": BRIEF, "messages": HISTORY})
+    job = client.get(f"/api/learning/courses/jobs/{created.json()['jobId']}").json()
+    assert job["status"] == "done"
+    course_id = job["courseId"]
+
+    # 「再起動後」を模して同じ DB ファイルから新しいアプリを組み立てる
+    restarted = TestClient(create_app(_database_components(FakeStructuredLLM(), Database(db_file))))
+    materials = restarted.get("/api/learning/materials").json()["materials"]
+    saved = [item for item in materials if item["id"] == course_id]
+    assert saved == [
+        {
+            "id": course_id,
+            "title": "pandasでデータを集計しよう",
+            "description": "表データの読み込みから集計までを試します。",
+            "lessonCount": 3,
+            "createdAt": saved[0]["createdAt"],
+            "static": False,
+        }
+    ]
+    course = restarted.get(f"/api/learning/courses/{course_id}")
+    assert course.status_code == 200
+    assert len(course.json()["lessons"]) == 3
+    assert restarted.get("/api/learning/courses/missing").status_code == 404
+
+
+def test_course_from_dict_round_trip() -> None:
+    structured = FakeStructuredLLM([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
+    original = CourseGenerator(structured).generate(BRIEF, HISTORY)
+    restored = course_from_dict(original.to_dict())
+    assert restored.to_dict() == original.to_dict()

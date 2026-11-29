@@ -23,6 +23,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from curioquest.learn.curriculum import Cell, Course, Lesson
+from curioquest.learn.materials import LearningMaterials
 from curioquest.llm.base import LLMError
 from curioquest.llm.structured import StructuredLLM
 
@@ -311,16 +312,22 @@ class CourseGenerator:
 
 
 # ---------------------------------------------------------------------------
-# 生成コースとジョブの保存（メモリ内）
+# 生成コースとジョブのレジストリ
 # ---------------------------------------------------------------------------
 
 
 class GeneratedCourses:
-    """生成済みコースと生成ジョブのレジストリ。恒久化しない（sessions.py と同じ方針）。"""
+    """生成済みコースと生成ジョブのレジストリ。
 
-    def __init__(self, max_courses: int = 30) -> None:
+    コースは `materials` (LearningMaterials) を渡せば SQLite に恒久保存され、
+    再起動後も一覧から復習できる。渡さない場合はメモリ内のみ (テスト向け)。
+    生成ジョブの進捗は常にメモリ内。
+    """
+
+    def __init__(self, materials: LearningMaterials | None = None, max_courses: int = 30) -> None:
         self.max_courses = max_courses
-        self._courses: dict[str, Course] = {}
+        self._materials = materials
+        self._mem: dict[str, Course] = {}  # materials 未指定時のフォールバック
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
 
@@ -328,15 +335,25 @@ class GeneratedCourses:
 
     def add(self, course: Course) -> str:
         course_id = f"c-{secrets.token_urlsafe(6)}"
+        if self._materials is not None:
+            self._materials.save(course_id, course)
+            return course_id
         with self._lock:
-            while len(self._courses) >= self.max_courses:
-                self._courses.pop(next(iter(self._courses)))
-            self._courses[course_id] = course
+            while len(self._mem) >= self.max_courses:
+                self._mem.pop(next(iter(self._mem)))
+            self._mem[course_id] = course
         return course_id
 
     def get(self, course_id: str) -> Course | None:
+        if self._materials is not None:
+            return self._materials.load(course_id)
         with self._lock:
-            return self._courses.get(course_id)
+            return self._mem.get(course_id)
+
+    def list_materials(self) -> list[dict[str, Any]]:
+        if self._materials is None:
+            return []
+        return self._materials.list()
 
     # -- ジョブ ---------------------------------------------------------------
 

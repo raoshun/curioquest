@@ -20,11 +20,12 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from curioquest.api.deps import API, cq
+from curioquest.api.deps import API, AppComponents, cq
 from curioquest.learn import SKLEARN_COURSE, CellResult
 from curioquest.learn.advisor import LearningAdvisor
 from curioquest.learn.coursegen import CourseGenerator, GeneratedCourses, _Job
 from curioquest.learn.kernel import KernelDied
+from curioquest.learn.materials import LearningMaterials
 from curioquest.learn.sessions import LearningSessions
 from curioquest.llm.base import LLMError
 from curioquest.llm.structured import StructuredLLM
@@ -58,11 +59,17 @@ def sklearn_available() -> bool:
     return importlib.util.find_spec("sklearn") is not None
 
 
-def add_learning_routes(app: FastAPI) -> None:
-    """学習 API とセッション管理をアプリに取り付ける。"""
+def add_learning_routes(app: FastAPI, components: AppComponents | None = None) -> None:
+    """学習 API とセッション管理をアプリに取り付ける。
+
+    components.db がある場合、生成した教材は SQLite に恒久保存され、
+    再起動後も `/learning/materials` 一覧から復習できる。
+    """
     sessions = LearningSessions()
     app.state.learning_sessions = sessions
-    generated_courses = GeneratedCourses()
+    db = components.db if components is not None else None
+    materials = LearningMaterials(db) if db is not None else None
+    generated_courses = GeneratedCourses(materials=materials)
     app.state.generated_courses = generated_courses
     # Starlette 1.10 には on_shutdown がないので、プロセス終了時の後始末として atexit を使う。
     # （呼ばれなくても GC で idle セッションは回収される）
@@ -81,6 +88,19 @@ def add_learning_routes(app: FastAPI) -> None:
     def learning_curriculum() -> dict:
         """コースとレッスン（全セル）を一括で返す。"""
         return SKLEARN_COURSE.to_dict()
+
+    @app.get(f"{API}/learning/materials")
+    def learning_materials() -> dict:
+        """復習できる教材一覧。scikit-learn の静态コースを先頭に返す。"""
+        static_entry = {
+            "id": "static",
+            "title": SKLEARN_COURSE.title,
+            "description": SKLEARN_COURSE.description,
+            "lessonCount": len(SKLEARN_COURSE.lessons),
+            "createdAt": None,
+            "static": True,
+        }
+        return {"materials": [static_entry, *generated_courses.list_materials()]}
 
     @app.post(f"{API}/learning/advisor")
     async def learning_advisor(body: AdvisorIn, request: Request) -> dict:
