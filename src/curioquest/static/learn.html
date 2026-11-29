@@ -74,6 +74,10 @@
   #chatActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
   #courseProgress { color: #8a7a63; }
   #loading { text-align: center; padding: 3rem 1rem; color: #8a7a63; }
+  .material-card { display: block; width: 100%; text-align: left; margin-bottom: .6rem; padding: .7rem .9rem; }
+  .material-card h3 { margin: 0 0 .15rem; font-size: 1.02rem; }
+  .material-card p { margin: 0; font-size: .9rem; color: #8a7a63; }
+  .material-card .meta { font-size: .8rem; color: #b09a76; margin-top: .35rem; }
   @media (max-width: 760px) {
     #layout { flex-direction: column; }
     nav#lessons { position: static; flex-direction: row; flex-wrap: wrap; }
@@ -86,14 +90,21 @@
 <header>
   <h1>📓 CurioQuest まなぶ <span style="font-weight:normal;font-size:.9rem">Python ライブラリ実習</span></h1>
   <span class="who" id="sessionInfo">ようこそ！</span>
-  <button id="resetBtn" title="変数をすべて消してレッスン1からやり直す">🔄 リセット</button>
+  <button id="backBtn" hidden>← 教材一覧</button>
+  <button id="resetBtn" title="変数をすべて消してレッスン1からやり直す" hidden>🔄 リセット</button>
   <a href="/"><button title="こどもホームへ戻る">🏠 ホーム</button></a>
 </header>
 
 <div id="layout">
-  <nav id="lessons" aria-label="レッスン一覧"></nav>
+  <nav id="lessons" aria-label="レッスン一覧" hidden></nav>
   <main>
-    <section id="intake" class="card" aria-labelledby="intakeTitle">
+    <section id="home" class="card" aria-labelledby="homeTitle">
+      <h2 id="homeTitle" style="margin:.1rem 0">教材を選ぶ</h2>
+      <p style="margin:.25rem 0">保存済みの教材を選んで復習できるよ。チャットで新しい教材を作ることもできるよ。</p>
+      <div id="materialList"><div id="loading">ざいこ を よみこん でいます…</div></div>
+      <button id="newMaterialBtn" class="primary">💬 チャットで新しい教材を作る</button>
+    </section>
+    <section id="intake" class="card" aria-labelledby="intakeTitle" hidden>
       <h2 id="intakeTitle" style="margin:.1rem 0">何を作りたい？何を学びたい？</h2>
       <p style="margin:.25rem 0">やりたいことや気になる Python ライブラリを教えてください。話しながら、あなた向けの実習コースを作ります。</p>
       <div id="chatMessages" aria-live="polite">
@@ -105,12 +116,11 @@
       </form>
       <div id="chatActions">
         <button id="createCourse" class="primary" hidden>この内容でコースを作る</button>
-        <button id="staticCourse">scikit-learn 入門を見る</button>
         <span id="courseProgress" role="status"></span>
       </div>
     </section>
     <div id="notice"></div>
-    <div id="content"><div id="loading">まなびの したようを ととのえています…</div></div>
+    <div id="content" hidden></div>
   </main>
 </div>
 
@@ -249,8 +259,10 @@ document.getElementById("createCourse").addEventListener("click", async () => {
     course = await api(API + "/courses/" + encodeURIComponent(job.courseId));
     currentLesson = 0;
     lessonDone.clear();
+    showView(COURSE);
     renderLesson();
     progress.textContent = "コースができました！";
+    loadMaterials(); // 保存された教材一覧を裏で更新しておく
     document.getElementById("content").scrollIntoView({ behavior: "smooth" });
   } catch (err) {
     progress.textContent = "コース作成に失敗しました: " + String(err.message || err);
@@ -259,15 +271,73 @@ document.getElementById("createCourse").addEventListener("click", async () => {
   }
 });
 
-document.getElementById("staticCourse").addEventListener("click", async () => {
+// ---- 画面切り替え (ホーム / チャット / レッスン) ----
+const HOME = "home", CHAT = "chat", COURSE = "course";
+let view = HOME;
+let materialsLoaded = false;
+
+function showView(next) {
+  view = next;
+  document.getElementById("home").hidden = next !== HOME;
+  document.getElementById("intake").hidden = next !== CHAT;
+  document.getElementById("content").hidden = next !== COURSE;
+  document.getElementById("lessons").hidden = next !== COURSE;
+  document.getElementById("backBtn").hidden = next === HOME;
+  document.getElementById("resetBtn").hidden = next !== COURSE;
+}
+
+async function loadMaterials() {
+  const list = document.getElementById("materialList");
   try {
-    course = await api(API + "/curriculum");
-    currentLesson = 0;
-    renderLesson();
-    document.getElementById("content").scrollIntoView({ behavior: "smooth" });
+    const data = await api(API + "/materials");
+    list.innerHTML = "";
+    for (const item of data.materials) {
+      const card = document.createElement("button");
+      card.className = "material-card";
+      const badge = item.static ? "📚 内蔵教材" : "✨ 生成した教材";
+      const created = item.createdAt ? " / 作成: " + esc(String(item.createdAt).slice(0, 10).replace(/-/g, "/")) : "";
+      card.innerHTML =
+        "<h3>" + esc(item.title) + "</h3>" +
+        "<p>" + esc(item.description) + "</p>" +
+        '<div class="meta">' + badge + " ・ " + item.lessonCount + " レッスン" + created + "</div>";
+      card.addEventListener("click", () => openMaterial(item));
+      list.appendChild(card);
+    }
+    materialsLoaded = true;
   } catch (err) {
-    showNotice("scikit-learn コースを読み込めませんでした: " + String(err.message || err));
+    list.innerHTML = '<div class="card">教材一覧の読み込みに失敗しました: ' + esc(String(err.message || err)) + "</div>";
+    materialsLoaded = false;
   }
+}
+
+async function openMaterial(item) {
+  showNotice("");
+  try {
+    course = item.static
+      ? await api(API + "/curriculum")
+      : await api(API + "/courses/" + encodeURIComponent(item.id));
+    await ensureSession();
+    updateSessionInfo();
+    currentLesson = 0;
+    lessonDone.clear();
+    showView(COURSE);
+    renderLesson();
+    window.scrollTo({ top: 0 });
+  } catch (err) {
+    showNotice("教材を開けませんでした: " + String(err.message || err) +
+      "（学習パッケージがはいって いない ときは uv sync --extra learn を おこない じてして ね）");
+  }
+}
+
+document.getElementById("newMaterialBtn").addEventListener("click", () => {
+  showView(CHAT);
+  document.getElementById("chatInput").focus();
+});
+
+document.getElementById("backBtn").addEventListener("click", () => {
+  showView(HOME);
+  loadMaterials();
+  window.scrollTo({ top: 0 });
 });
 
 // ---- セッション (ブラウザを開き直しても同じカーネルに変数が残る) ----
@@ -451,17 +521,9 @@ document.getElementById("resetBtn").addEventListener("click", async () => {
 });
 
 // ---- 起動 ----
-async function boot() {
-  try {
-    course = await api(API + "/curriculum");
-    await ensureSession();
-    updateSessionInfo();
-    renderLesson();
-  } catch (err) {
-    document.getElementById("content").innerHTML =
-      '<div class="card">まなびの よみこみに しっぱい したよ: ' + esc(String(err.message || err)) + "<br>" +
-      'がくしゅう パッケージが はいって いない ときは <code>uv sync --extra learn</code> を おこない じてして ね。</div>';
-  }
+function boot() {
+  showView(HOME);
+  loadMaterials();
 }
 boot();
 </script>
