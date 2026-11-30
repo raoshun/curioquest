@@ -129,9 +129,12 @@
 "use strict";
 // ---- 状態 ----
 const API = "/api/learning";
-const SESSION_KEY = "curioquest.learn.sessionId";
+// 教材ごとにカーネルセッションを持つ (ライブラリ別の venv で動くため共有できない)。
+const SESSION_KEY_PREFIX = "curioquest.learn.session:";
 let course = null;          // カリキュラム (GET /curriculum)
 let sessionId = null;       // カーネルセッション
+let sessionKey = SESSION_KEY_PREFIX + "default";
+let environmentName = "default"; // カーネルの実行環境名 ("default" or ライブラリ venv)
 let cellNo = 0;             // 直近で完了したセル番号 (In[n] 表示用)
 let currentLesson = 0;      // 表示中のレッスン
 let running = false;        // セル実行中はほかの実行を止める
@@ -192,7 +195,9 @@ async function api(path, opts) {
   if (!res.ok) {
     let detail = res.status + " " + res.statusText;
     try { const j = await res.json(); if (j.detail) detail = j.detail; } catch (e) { /* ignore */ }
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
   }
   return res.status === 204 ? null : res.json();
 }
@@ -258,6 +263,8 @@ document.getElementById("createCourse").addEventListener("click", async () => {
       if (job.status === "error") throw new Error(job.error || "コースを作成できませんでした");
     } while (job.status === "running");
     course = await api(API + "/courses/" + encodeURIComponent(job.courseId));
+    await ensureSession(job.courseId, course.library);
+    updateSessionInfo();
     currentLesson = 0;
     lessonDone.clear();
     showView(COURSE);
@@ -317,7 +324,7 @@ async function openMaterial(item) {
     course = item.static
       ? await api(API + "/curriculum")
       : await api(API + "/courses/" + encodeURIComponent(item.id));
-    await ensureSession();
+    await ensureSession(item.id, course.library);
     updateSessionInfo();
     currentLesson = 0;
     lessonDone.clear();
@@ -342,25 +349,61 @@ document.getElementById("backBtn").addEventListener("click", () => {
 });
 
 // ---- セッション (ブラウザを開き直しても同じカーネルに変数が残る) ----
-async function ensureSession() {
-  const saved = localStorage.getItem(SESSION_KEY);
+// カーネルは教材 (ライブラリ) ごとに専用 venv で動くことがあるため、
+// セッション ID は教材ごとに localStorage へ保存する。
+async function ensureSession(scopeId, library) {
+  sessionKey = SESSION_KEY_PREFIX + (scopeId || "default");
+  const saved = localStorage.getItem(sessionKey);
   if (saved) {
     try {
       const info = await api(API + "/sessions/" + saved);
       sessionId = info.id;
       cellNo = info.cellCount;
+      environmentName = info.environment || "default";
       return;
-    } catch (e) { localStorage.removeItem(SESSION_KEY); }
+    } catch (e) { localStorage.removeItem(sessionKey); }
   }
-  const info = await jpost(API + "/sessions", {});
+  let info;
+  try {
+    info = await jpost(API + "/sessions", { library: library || null });
+  } catch (err) {
+    if (err.status === 409 && library) {
+      await prepareEnvironment(library);
+      info = await jpost(API + "/sessions", { library });
+    } else {
+      throw err;
+    }
+  }
   sessionId = info.id;
   cellNo = 0;
-  localStorage.setItem(SESSION_KEY, sessionId);
+  environmentName = info.environment || "default";
+  localStorage.setItem(sessionKey, sessionId);
+}
+
+// ライブラリ専用 venv をサーバー側バックグラウンドで作らせ、完了を待つ。
+async function prepareEnvironment(library) {
+  showNotice("「" + library + "」の実行環境をいまから用意するよ。数分かかることがあるので、そのまま待ってね…");
+  await jpost(API + "/environments", { library });
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const st = await api(API + "/environments?library=" + encodeURIComponent(library));
+    if (st.status === "ready") {
+      showNotice("実行環境の準備ができたよ！");
+      setTimeout(() => showNotice(""), 4000);
+      return;
+    }
+    if (st.status === "error") {
+      throw new Error(st.error || (library + " の実行環境を作れませんでした"));
+    }
+  }
 }
 
 function updateSessionInfo() {
+  const env = environmentName && environmentName !== "default"
+    ? "（" + environmentName + " 環境でうごいてるよ）"
+    : "";
   document.getElementById("sessionInfo").textContent =
-    "これまでに " + cellNo + " セル うんよう したよ";
+    "これまでに " + cellNo + " セル うんよう したよ" + env;
 }
 
 // ---- レンダリング ----
@@ -493,7 +536,7 @@ async function runCell(el, promptEl, runBtn, pane, quietQueue) {
   } catch (err) {
     renderOutputs(pane, { ok: false, error: String(err.message || err), stdout: "", stderr: "", images: [] });
     if (String(err.message).indexOf("セッションが見つからない") >= 0) {
-      localStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(sessionKey);
       showNotice("セッションが きれて しまったよ。ページを さいよみこみ してね。");
     }
     return false;
