@@ -24,6 +24,7 @@ from curioquest.api.deps import API, AppComponents, cq
 from curioquest.learn import SKLEARN_COURSE, CellResult
 from curioquest.learn.advisor import LearningAdvisor
 from curioquest.learn.coursegen import CourseGenerator, GeneratedCourses, _Job
+from curioquest.learn.environments import KernelEnvironments
 from curioquest.learn.kernel import KernelDied
 from curioquest.learn.materials import LearningMaterials
 from curioquest.learn.sessions import LearningSessions
@@ -54,12 +55,26 @@ class CourseIn(BaseModel):
     messages: list[ConversationMessage] = Field(max_length=40)
 
 
+class SessionIn(BaseModel):
+    # 教材が教えるライブラリ。指定するとそのライブラリを import できる
+    # カーネル環境を選ぶ (無ければ 409 → UI が環境準備を進める)。
+    library: str | None = Field(default=None, max_length=100)
+
+
+class EnvironmentIn(BaseModel):
+    library: str = Field(min_length=1, max_length=100)
+
+
 def sklearn_available() -> bool:
     """カーネルと同じ Python インタプリタで import できるかを調べる。"""
     return importlib.util.find_spec("sklearn") is not None
 
 
-def add_learning_routes(app: FastAPI, components: AppComponents | None = None) -> None:
+def add_learning_routes(
+    app: FastAPI,
+    components: AppComponents | None = None,
+    learn_environments: KernelEnvironments | None = None,
+) -> None:
     """学習 API とセッション管理をアプリに取り付ける。
 
     components.db がある場合、生成した教材は SQLite に恒久保存され、
@@ -67,6 +82,8 @@ def add_learning_routes(app: FastAPI, components: AppComponents | None = None) -
     """
     sessions = LearningSessions()
     app.state.learning_sessions = sessions
+    environments = learn_environments or KernelEnvironments()
+    app.state.learn_environments = environments
     db = components.db if components is not None else None
     materials = LearningMaterials(db) if db is not None else None
     generated_courses = GeneratedCourses(materials=materials)
@@ -96,6 +113,7 @@ def add_learning_routes(app: FastAPI, components: AppComponents | None = None) -
             "id": "static",
             "title": SKLEARN_COURSE.title,
             "description": SKLEARN_COURSE.description,
+            "library": SKLEARN_COURSE.library,
             "lessonCount": len(SKLEARN_COURSE.lessons),
             "createdAt": None,
             "static": True,
@@ -149,10 +167,34 @@ def add_learning_routes(app: FastAPI, components: AppComponents | None = None) -
         return course.to_dict()
 
     @app.post(f"{API}/learning/sessions", status_code=201)
-    def learning_session_create() -> dict:
-        session = sessions.create()
-        logger.info("学習セッション開始 id=%s", session.id)
+    def learning_session_create(body: SessionIn | None = None) -> dict:
+        library = (body.library or "").strip() if body is not None else ""
+        if library:
+            resolved = environments.resolve(library)
+            if resolved is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{library} の実行環境がまだありません。画面の案内で用意してね",
+                )
+            session = sessions.create(
+                executable=resolved.executable, environment=resolved.environment
+            )
+        else:
+            session = sessions.create()
+        logger.info("学習セッション開始 id=%s 環境=%s", session.id, session.environment)
         return session.to_dict()
+
+    @app.get(f"{API}/learning/environments")
+    def learning_environments(library: str | None = None) -> dict:
+        """準備済み実行環境一覧。library を指定するとその環境の状態だけを返す。"""
+        if library:
+            return environments.status(library)
+        return {"environments": environments.list_statuses()}
+
+    @app.post(f"{API}/learning/environments", status_code=202)
+    def learning_environment_prepare(body: EnvironmentIn) -> dict:
+        """ライブラリ専用 venv の作成 (uv) をバックグラウンド開始する。"""
+        return environments.ensure(body.library)
 
     @app.get(f"{API}/learning/sessions/{{session_id}}")
     def learning_session_get(session_id: str, request: Request) -> dict:

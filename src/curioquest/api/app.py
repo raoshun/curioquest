@@ -154,7 +154,7 @@ def _revoke_parent(auth: ParentAuth, payload: dict[str, bool]) -> JSONResponse:
     return response
 
 
-def create_app(components: AppComponents) -> FastAPI:
+def create_app(components: AppComponents, learn_environments: object | None = None) -> FastAPI:
     """アプリ組み立て。テスト・デモでは組み替えた AppComponents を渡す。"""
     app = FastAPI(title="CurioQuest API", version="0.1.0")
     app.state.cq = components
@@ -476,6 +476,6 @@ def create_app(components: AppComponents) -> FastAPI:
 
     add_voice_routes(app)
     add_streaming_routes(app)
-    add_learning_routes(app, components)
+    add_learning_routes(app, components, learn_environments=learn_environments)
 
     return app
