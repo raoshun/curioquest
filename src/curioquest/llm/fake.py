@@ -10,7 +10,6 @@ from typing import Any
 from curioquest.llm.base import (
     ChatMessage,
     GeneratedMission,
-    SchemaParser,
     ThinkingEvaluation,
 )
 
@@ -39,16 +38,11 @@ class FakeLLM:
     def generate_response(
         self,
         messages: Sequence[ChatMessage],
-        schema: SchemaParser | None = None,
         *,
         temperature: float | None = None,
-    ) -> Any:
+    ) -> str:
         self.calls.append({"kind": "generate_response", "messages": list(messages)})
-        text = self._responses.popleft() if self._responses else self.default_response
-        if schema is None:
-            return text
-        payload: dict[str, Any] = {"text": text}
-        return schema(payload)
+        return self._responses.popleft() if self._responses else self.default_response
 
     def generate_response_stream(
         self,

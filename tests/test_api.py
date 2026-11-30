@@ -33,7 +33,7 @@ OTHER_DAY = (date.today() - timedelta(days=2)).isoformat()
 class BoomLLM:
     """常に LLMError を送出する偽プロバイダ（502 応答の検証用）。"""
 
-    def generate_response(self, messages, schema=None, **kwargs):
+    def generate_response(self, messages, **kwargs):
         raise LLMError("接続先の Ollama に到達できません")
 
     def evaluate_thinking(self, conversation):

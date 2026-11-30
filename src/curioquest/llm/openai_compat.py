@@ -11,16 +11,15 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, Field
 
 from curioquest.domain.models import ThinkingSignal
 from curioquest.llm.base import (
     ChatMessage,
     GeneratedMission,
     LLMError,
-    SchemaParser,
     ThinkingEvaluation,
 )
-from curioquest.llm.jsonutil import extract_json_object
 from curioquest.llm.prompts import (
     conversation_to_text,
     evaluation_system_prompt,
@@ -28,8 +27,24 @@ from curioquest.llm.prompts import (
     mission_user_prompt,
     parse_mission_category,
 )
+from curioquest.llm.structured import PydAIStructuredLLM, StructuredLLM
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
+
+
+class _EvaluationOutput(BaseModel):
+    signals: list[str] = Field(default_factory=list)
+    shared_idea: bool = False
+    summary: str | None = None
+
+
+class _MissionOutput(BaseModel):
+    title: str
+    category: str = "curiosity"
+    initial_question: str
+    character_id: str | None = None
+    target_skills: list[str] = Field(default_factory=list)
+    estimated_minutes: int = 3
 
 
 def parse_signals(payload: Mapping[str, Any]) -> list[ThinkingSignal]:
@@ -79,7 +94,6 @@ class OpenAICompatClient:
         *,
         model: str | None = None,
         temperature: float | None = None,
-        json_mode: bool = False,
     ) -> str:
         """1 回のチャット補完を実行し、アシスタント発話を返す。"""
         payload: dict[str, Any] = {
@@ -89,8 +103,6 @@ class OpenAICompatClient:
         }
         if temperature is not None:
             payload["temperature"] = temperature
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
         try:
             response = self._client.post(self._endpoint, json=payload)
             response.raise_for_status()
@@ -170,33 +182,28 @@ class OpenAICompatLLM:
         client: httpx.Client | None = None,
         evaluation_model: str | None = None,
         response_temperature: float = 0.7,
+        structured: StructuredLLM | None = None,
     ) -> None:
         self._chat_client = OpenAICompatClient(
             base_url=base_url, model=model, api_key=api_key, timeout=timeout, client=client
         )
         self._evaluation_model = evaluation_model
         self._response_temperature = response_temperature
+        self._structured = structured or PydAIStructuredLLM(
+            base_url=base_url,
+            model_name=model,
+            api_key=api_key,
+            timeout=timeout,
+        )
 
     def generate_response(
         self,
         messages: Sequence[ChatMessage],
-        schema: SchemaParser | None = None,
         *,
         temperature: float | None = None,
-    ) -> Any:
-        if schema is None:
-            temp = temperature if temperature is not None else self._response_temperature
-            return self._chat_client.chat(messages, temperature=temp)
-        content = self._chat_client.chat(
-            messages,
-            temperature=0.0 if temperature is None else temperature,
-            json_mode=True,
-        )
-        try:
-            payload = extract_json_object(content)
-        except ValueError as exc:
-            raise LLMError(str(exc)) from exc
-        return schema(payload)
+    ) -> str:
+        temp = temperature if temperature is not None else self._response_temperature
+        return self._chat_client.chat(messages, temperature=temp)
 
     def generate_response_stream(
         self,
@@ -208,22 +215,17 @@ class OpenAICompatLLM:
         return self._chat_client.stream_chat(messages, temperature=temp)
 
     def evaluate_thinking(self, conversation: Sequence[ChatMessage]) -> ThinkingEvaluation:
-        messages = [
-            ChatMessage.system(evaluation_system_prompt()),
-            ChatMessage.user(conversation_to_text([c.as_dict() for c in conversation])),
-        ]
-        content = self._chat_client.chat(
-            messages, model=self._evaluation_model, temperature=0.0, json_mode=True
+        payload = self._structured.complete(
+            _EvaluationOutput,
+            system=evaluation_system_prompt(),
+            prompt=conversation_to_text([c.as_dict() for c in conversation]),
+            temperature=0.0,
+            model=self._evaluation_model,
         )
-        try:
-            payload = extract_json_object(content)
-        except ValueError as exc:
-            raise LLMError(f"評価応答を解析できません: {content!r}") from exc
-        summary = payload.get("summary")
         return ThinkingEvaluation(
-            signals=parse_signals(payload),
-            shared_idea=bool(payload.get("shared_idea", False)),
-            summary=str(summary) if summary else None,
+            signals=parse_signals(payload.model_dump()),
+            shared_idea=payload.shared_idea,
+            summary=payload.summary,
         )
 
     def generate_mission(
@@ -231,32 +233,17 @@ class OpenAICompatLLM:
         profile: Mapping[str, Any],
         history: Sequence[str] = (),
     ) -> GeneratedMission:
-        messages = [
-            ChatMessage.system(mission_system_prompt()),
-            ChatMessage.user(mission_user_prompt(profile, history)),
-        ]
-        content = self._chat_client.chat(messages, temperature=0.9, json_mode=True)
-        try:
-            payload = extract_json_object(content)
-        except ValueError as exc:
-            raise LLMError(f"ミッション応答を解析できません: {content!r}") from exc
-        return parse_generated_mission(payload)
-
-
-def parse_generated_mission(payload: Mapping[str, Any]) -> GeneratedMission:
-    """生成 JSON を GeneratedMission に変換する。必須項目が欠けていれば LLMError。"""
-    try:
-        title = str(payload["title"])
-        initial_question = str(payload["initial_question"])
-    except KeyError as exc:
-        raise LLMError(f"ミッション応答に必須項目がありません: {exc}") from exc
-    skills = payload.get("target_skills")
-    estimated = payload.get("estimated_minutes", 3)
-    return GeneratedMission(
-        title=title,
-        category=parse_mission_category(payload.get("category")),
-        initial_question=initial_question,
-        character_id=payload.get("character_id"),
-        target_skills=[str(s) for s in skills] if isinstance(skills, list) else [],
-        estimated_minutes=int(estimated),
-    )
+        payload = self._structured.complete(
+            _MissionOutput,
+            system=mission_system_prompt(),
+            prompt=mission_user_prompt(profile, history),
+            temperature=0.9,
+        )
+        return GeneratedMission(
+            title=payload.title,
+            category=parse_mission_category(payload.category),
+            initial_question=payload.initial_question,
+            character_id=payload.character_id,
+            target_skills=payload.target_skills,
+            estimated_minutes=payload.estimated_minutes,
+        )

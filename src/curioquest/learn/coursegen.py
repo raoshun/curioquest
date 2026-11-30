@@ -1,0 +1,382 @@
+"""ヒアリング結果からノートブック形式の学習コースを動的生成する。
+
+生成は 2 段階にする:
+1. シラバス生成 — コース全体（タイトル・説明・レッスン一覧）を設計させる。
+2. レッスン生成 — 1 レッスンぶんセルを 1 回ずつ作らせる。
+
+1 レッスン = 1 回の LLM 呼び出しにすると、ローカルの小規模モデルでも
+構造化出力の検証負担が小さく、進捗を刻める。出力モデルと再試行は PydanticAI が扱う。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from curioquest.learn.curriculum import Cell, Course, Lesson
+from curioquest.learn.materials import LearningMaterials
+from curioquest.llm.base import LLMError
+from curioquest.llm.structured import StructuredLLM
+
+logger = logging.getLogger(__name__)
+
+MIN_LESSONS = 3
+MAX_LESSONS = 8
+
+
+class LessonPlanItem(BaseModel):
+    id: str = ""
+    title: str = Field(min_length=1)
+    objective: str = ""
+
+    @field_validator("title")
+    @classmethod
+    def nonempty_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("レッスンタイトルは空にできません")
+        return value
+
+
+class SyllabusOutput(BaseModel):
+    title: str = Field(min_length=1)
+    description: str = ""
+    lessons: list[LessonPlanItem] = Field(min_length=MIN_LESSONS, max_length=MAX_LESSONS)
+
+    @field_validator("title")
+    @classmethod
+    def nonempty_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("コースタイトルは空にできません")
+        return value
+
+
+class LessonCellOutput(BaseModel):
+    kind: Literal["markdown", "code"]
+    source: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def valid_cell_kind(self) -> LessonCellOutput:
+        if not self.source.strip():
+            raise ValueError("セルの source は空にできません")
+        return self
+
+
+class LessonCellsOutput(BaseModel):
+    cells: list[LessonCellOutput] = Field(min_length=4, max_length=7)
+
+    @model_validator(mode="after")
+    def valid_notebook_structure(self) -> LessonCellsOutput:
+        if not any(cell.kind == "code" for cell in self.cells):
+            raise ValueError("コードセルが 1 つもありません")
+        if self.cells[0].kind != "markdown" or self.cells[-1].kind != "markdown":
+            raise ValueError("レッスンは markdown で始まり markdown で終わる必要があります")
+        if any(
+            left.kind == right.kind for left, right in zip(self.cells, self.cells[1:], strict=False)
+        ):
+            raise ValueError("markdown と code は交互に並べる必要があります")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# プロンプト
+# ---------------------------------------------------------------------------
+
+
+def _example_lesson() -> str:
+    """品質の手本として、同梱の scikit-learn コース 1 レッスン目を引用する。"""
+    from curioquest.learn.curriculum import SKLEARN_COURSE
+
+    lesson = SKLEARN_COURSE.lessons[0]
+    cells = "\n".join(f"[{cell.kind}]\n{cell.source}" for cell in lesson.cells)
+    return f"タイトル: {lesson.title}\n目的: {lesson.objective}\n{cells}"
+
+
+def syllabus_system_prompt() -> str:
+    return (
+        "あなたは Python ライブラリを学ぶ実習コースのカリキュラムデザイナーです。\n\n"
+        "ブリーフ（ライブラリ・ゴール・レベル）と会話から、"
+        "Jupyter ノートブック風の対話的レッスン 3〜8 コマのコースを計画します。\n\n"
+        "方針:\n"
+        "- タイトル・説明・レッスン名はすべて日本語。説明は 1〜2 文。\n"
+        "- 「データを触る → 試す → 結果が見える」の順で、少しずつ難しくなる組み立てにする。\n"
+        "- ネット接続やインターネット上のファイル、ローカルファイル読み込みは禁止。"
+        "データはライブラリ同梱のサンプルか、numpy / random で合成したものだけ使う。\n"
+        "- 最後のレッスンは総合演習とまとめにする。\n\n"
+        "出力は必ず次の形の JSON のみ。JSON の外に説明文を書かない:\n"
+        '{"title": "コースタイトル", "description": "説明",'
+        ' "lessons": [{"id": "slug-1", "title": "レッスン名",'
+        ' "objective": "このレッスンの目的"}]}\n'
+        "id は英小文字・数字・ハイフンの短いスラッグ。lesson 数は 3〜8。"
+    )
+
+
+def lesson_system_prompt(library: str) -> str:
+    return (
+        f"あなたは Jupyter ノートブック風のライブラリ教材の作者です。"
+        f"対象ライブラリは {library}。\n\n"
+        "与えられるコース構成と現在のレッスン指定をもとに、そのレッスンのセルを作成します。\n\n"
+        "厳守事項:\n"
+        "- レッスンは自己完結: 最初のコードセル 1 つ目で、このレッスンが必要とする "
+        "import・データ準備・random seed をすべて行う。"
+        "他のレッスンで定義された変数の使用は禁止。\n"
+        "- {library} の、確実に存在する安定したコア API のみ使う。"
+        "自信がなければよりシンプルな API で代用する。\n"
+        "- セルは 4〜7 個。markdown と code を交互に。"
+        "先頭は markdown（見出し + このレッスンでやること 2〜3 文）、"
+        "末尾は markdown（まとめ + 手を動かすチャレンジ課題）。\n"
+        "- 各コードセルは上から順に実行すれば必ず動くこと。1 セル 20 行以内。"
+        "print() やプロットで実行して見える変化を出す。エラーになりそうな処理には try を入れない"
+        "（動くコードだけを書く）。\n"
+        "- 乱数は random_state=42 / seed(42) で再現可能にする。\n"
+        "- 変数名・コメント・印刷文字列は日本語可。\n\n"
+        "出力は必ず次の形の JSON のみ:\n"
+        '{"cells": [{"kind": "markdown", "source": "..."},'
+        ' {"kind": "code", "source": "..."}]}'
+    ).replace("{library}", library)
+
+
+def _user_block(label: str, content: str) -> str:
+    return f"<{label}>\n{content}\n</{label}>"
+
+
+def _transcript_text(history: Sequence[Mapping[str, str]], max_items: int = 8) -> str:
+    lines: list[str] = []
+    for item in list(history)[-max_items:]:
+        role = "学習者" if item.get("role", "user") != "assistant" else "アドバイザー"
+        lines.append(f"{role}: {item.get('content', '')}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 検証
+# ---------------------------------------------------------------------------
+
+_SLUG_RE = re.compile(r"[^a-z0-9-]+")
+
+
+def _slugify(value: str, fallback: str) -> str:
+    slug = _SLUG_RE.sub("-", str(value).lower()).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)
+    return slug[:40].strip("-") or fallback
+
+
+# ---------------------------------------------------------------------------
+# ジェネレーター
+# ---------------------------------------------------------------------------
+
+ProgressCallback = Callable[[int, int, str], None]
+
+
+@dataclass
+class _Job:
+    """生成ジョブ。フロントのポーリング用。"""
+
+    id: str
+    status: str = "running"  # running | done | error
+    course_id: str | None = None
+    error: str | None = None
+    done: int = 0
+    total: int = 0
+    stage: str = "開始中"
+    created_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "status": self.status,
+            "courseId": self.course_id,
+            "error": self.error,
+            "progress": {"done": self.done, "total": self.total, "stage": self.stage},
+        }
+
+
+class CourseGenerator:
+    """ブリーフ + 会話からコースを組み立てる。1 生成につき LLM を 1+N 回呼ぶ。"""
+
+    def __init__(self, llm: StructuredLLM) -> None:
+        self._llm = llm
+
+    def generate(
+        self,
+        brief: Mapping[str, str],
+        history: Sequence[Mapping[str, str]],
+        on_progress: ProgressCallback | None = None,
+    ) -> Course:
+        syllabus = self._generate_syllabus(brief, history)
+        title = syllabus.title.strip()
+        description = syllabus.description.strip()
+        lesson_plans = [
+            {
+                "id": _slugify(plan.id or plan.title, f"lesson-{index + 1}"),
+                "title": plan.title.strip(),
+                "objective": plan.objective.strip(),
+            }
+            for index, plan in enumerate(syllabus.lessons)
+        ]
+        library = str(brief.get("library", "")).strip() or "Python"
+        total = len(lesson_plans)
+        if on_progress:
+            on_progress(0, total, f"シラバス完成（{total} レッスン）")
+        lessons: list[Lesson] = []
+        for index, plan in enumerate(lesson_plans):
+            cells = self._generate_lesson_cells(
+                library=library,
+                brief=brief,
+                history=history,
+                course_title=title,
+                course_description=description,
+                lesson_plans=lesson_plans,
+                index=index,
+            )
+            lessons.append(
+                Lesson(id=plan["id"], title=plan["title"], objective=plan["objective"], cells=cells)
+            )
+            if on_progress:
+                on_progress(index + 1, total, f"{index + 1}/{total}: {plan['title']} を作成")
+        library_slug = str(brief.get("library", "")).strip()
+        return Course(title=title, description=description, library=library_slug, lessons=lessons)
+
+    # -- 内部 ---------------------------------------------------------------
+
+    def _generate_syllabus(
+        self, brief: Mapping[str, str], history: Sequence[Mapping[str, str]]
+    ) -> SyllabusOutput:
+        user = "\n\n".join(
+            [
+                _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
+                _user_block("会話の終わり際", _transcript_text(history)),
+                _user_block("手本となるレッスン（同じ親切さ・分量感で作る）", _example_lesson()),
+            ]
+        )
+        return self._llm.complete(
+            SyllabusOutput,
+            system=syllabus_system_prompt(),
+            prompt=user,
+            temperature=0.5,
+        )
+
+    def _generate_lesson_cells(
+        self,
+        *,
+        library: str,
+        brief: Mapping[str, str],
+        history: Sequence[Mapping[str, str]],
+        course_title: str,
+        course_description: str,
+        lesson_plans: Sequence[Mapping[str, str]],
+        index: int,
+        attempts: int = 2,
+    ) -> list[Cell]:
+        structure = "\n".join(
+            f"{'▶' if i == index else ' '} {i + 1}. {p['title']}: {p['objective']}"
+            for i, p in enumerate(lesson_plans)
+        )
+        user = "\n\n".join(
+            [
+                _user_block("コース", f"{course_title}\n{course_description}"),
+                _user_block("レッスンの並び（▶ が今回）", structure),
+                _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
+                _user_block("会話の終わり際", _transcript_text(history, max_items=4)),
+                _user_block("手本となるレッスン", _example_lesson()),
+            ]
+        )
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                output = self._llm.complete(
+                    LessonCellsOutput,
+                    system=lesson_system_prompt(library),
+                    prompt=user,
+                    temperature=0.5,
+                )
+                return [Cell(kind=cell.kind, source=cell.source) for cell in output.cells]
+            except LLMError as exc:
+                last_error = exc
+                if attempt + 1 < attempts:
+                    logger.warning(
+                        "レッスン %d の生成に失敗、再試行する: %s",
+                        index + 1,
+                        exc,
+                    )
+        raise last_error  # pragma: no cover - attempts >= 1 なので必ず try を経る
+
+
+# ---------------------------------------------------------------------------
+# 生成コースとジョブのレジストリ
+# ---------------------------------------------------------------------------
+
+
+class GeneratedCourses:
+    """生成済みコースと生成ジョブのレジストリ。
+
+    コースは `materials` (LearningMaterials) を渡せば SQLite に恒久保存され、
+    再起動後も一覧から復習できる。渡さない場合はメモリ内のみ (テスト向け)。
+    生成ジョブの進捗は常にメモリ内。
+    """
+
+    def __init__(self, materials: LearningMaterials | None = None, max_courses: int = 30) -> None:
+        self.max_courses = max_courses
+        self._materials = materials
+        self._mem: dict[str, Course] = {}  # materials 未指定時のフォールバック
+        self._jobs: dict[str, _Job] = {}
+        self._lock = threading.Lock()
+
+    # -- コース ---------------------------------------------------------------
+
+    def add(self, course: Course) -> str:
+        course_id = f"c-{secrets.token_urlsafe(6)}"
+        if self._materials is not None:
+            self._materials.save(course_id, course)
+            return course_id
+        with self._lock:
+            while len(self._mem) >= self.max_courses:
+                self._mem.pop(next(iter(self._mem)))
+            self._mem[course_id] = course
+        return course_id
+
+    def get(self, course_id: str) -> Course | None:
+        if self._materials is not None:
+            return self._materials.load(course_id)
+        with self._lock:
+            return self._mem.get(course_id)
+
+    def list_materials(self) -> list[dict[str, Any]]:
+        if self._materials is None:
+            return []
+        return self._materials.list()
+
+    # -- ジョブ ---------------------------------------------------------------
+
+    def new_job(self) -> _Job:
+        job = _Job(id=f"g-{secrets.token_urlsafe(6)}")
+        with self._lock:
+            cutoff = time.time() - 24 * 3600
+            for stale in [j for j in self._jobs.values() if j.created_at < cutoff]:
+                self._jobs.pop(stale.id, None)
+            self._jobs[job.id] = job
+        return job
+
+    def get_job(self, job_id: str) -> _Job | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def get_job_snapshot(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.to_dict() if job is not None else None
+
+    def update_job(self, job: _Job, **changes: Any) -> None:
+        with self._lock:
+            for key, value in changes.items():
+                setattr(job, key, value)

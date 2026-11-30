@@ -21,7 +21,8 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import CANNED_REPLIES, DailyMissionPlanner, DialogueEngine, MissionPlanner
-from curioquest.llm.factory import provider_from_settings
+from curioquest.llm.factory import provider_from_settings, structured_from_settings
+from curioquest.llm.structured import StructuredLLM
 
 logger = logging.getLogger("curioquest.api.deps")
 
@@ -48,6 +49,8 @@ class AppComponents:
     planner: MissionPlanner | None = None
     stt: SpeechToText | None = None
     tts: TextToSpeech | None = None
+    structured: StructuredLLM | None = None
+    db: Database | None = None
 
 
 def resolve_planner(components: AppComponents) -> MissionPlanner:
@@ -88,6 +91,8 @@ def build_components(settings: Settings | None = None) -> AppComponents:
         planner=planner,
         stt=stt,
         tts=tts,
+        structured=structured_from_settings(resolved),
+        db=db,
     )
 
 

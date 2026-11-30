@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -70,10 +70,6 @@ class GeneratedMission:
     estimated_minutes: int = 3
 
 
-SchemaParser = Callable[[dict[str, Any]], Any]
-"""JSON オブジェクトをドメインオブジェクトへ変換するパーサ型。"""
-
-
 @runtime_checkable
 class LLMProvider(Protocol):
     """モデル非依存のプロバイダインターフェース。対話生成と評価処理を分離する。"""
@@ -81,11 +77,10 @@ class LLMProvider(Protocol):
     def generate_response(
         self,
         messages: Sequence[ChatMessage],
-        schema: SchemaParser | None = None,
         *,
         temperature: float | None = None,
-    ) -> Any:
-        """通常対話を生成する。schema を渡した場合は JSON を変換して返す。"""
+    ) -> str:
+        """通常対話をテキストで生成する。"""
 
     def generate_response_stream(
         self,

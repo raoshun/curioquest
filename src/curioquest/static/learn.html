@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CurioQuest まなぶ | Python ライブラリ実習</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>" />
+<style>
+  :root { --ink:#4a3b2a; --line:#eeddc0; --btn-line:#d8b98c; --accent:#ffb74d; --accent-line:#e59a2f; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; } /* display を指定した要素でも hidden が効くようにする */
+  body {
+    font-family: "Hiragino Maru Gothic ProN", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+    margin: 0; background: #fff8ec; color: var(--ink); line-height: 1.7;
+  }
+  header {
+    display: flex; align-items: center; gap: .8rem; flex-wrap: wrap;
+    padding: .8rem 1.2rem; background: #fff; border-bottom: 2px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 1.15rem; margin: 0; flex: 1 1 auto; }
+  header .who { font-size: .85rem; color: #8a7a63; }
+  button {
+    font: inherit; padding: .45rem .9rem; border-radius: 12px; border: 2px solid var(--btn-line);
+    background: #fff; cursor: pointer; font-weight: bold; color: var(--ink);
+  }
+  button:hover { filter: brightness(.97); }
+  button.primary { background: var(--accent); border-color: var(--accent-line); }
+  button:disabled { opacity: .5; cursor: wait; }
+  button.run { padding: .2rem .7rem; font-size: .9rem; }
+  a { color: #b26a1d; }
+  #layout { display: flex; gap: 1rem; max-width: 1100px; margin: 1rem auto; padding: 0 1rem; align-items: flex-start; }
+  nav#lessons { flex: 0 0 220px; display: flex; flex-direction: column; gap: .4rem; position: sticky; top: 70px; }
+  nav#lessons button { text-align: left; font-size: .92rem; padding: .5rem .7rem; border-radius: 10px; }
+  nav#lessons button.active { background: var(--accent); border-color: var(--accent-line); }
+  nav#lessons button .done { color: #4c9a3f; font-weight: bold; }
+  main { flex: 1 1 auto; min-width: 0; }
+  .card { background: #fff; border: 2px solid var(--line); border-radius: 16px; padding: 1rem 1.2rem; margin-bottom: 1rem; }
+  .lesson-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+  .lesson-head h2 { margin: 0; font-size: 1.2rem; flex: 1 1 auto; }
+  .objective { background: #fff3d6; border-radius: 12px; padding: .5rem .8rem; margin-top: .5rem; font-size: .95rem; }
+  .cell { border: 1.5px solid var(--line); border-radius: 12px; margin: .9rem 0; background: #fffdf6; overflow: hidden; }
+  .cell.markdown { padding: .3rem 1rem; background: transparent; border: none; margin: .6rem 0; }
+  .cell.markdown h1 { font-size: 1.25rem; } .cell.markdown h2 { font-size: 1.1rem; } .cell.markdown h3 { font-size: 1rem; }
+  .cell.markdown code { background: #f3e7d2; border-radius: 5px; padding: 0 .3em; font-size: .92em; }
+  .cell.markdown pre { background: #fbf3e2; border-radius: 8px; padding: .5rem .7rem; overflow-x: auto; }
+  .cell.markdown pre code { background: none; padding: 0; }
+  .code-row { display: flex; gap: .5rem; padding: .4rem .5rem .1rem .8rem; align-items: flex-start; }
+  .prompt { flex: 0 0 5.2rem; font-family: ui-monospace, monospace; font-size: .8rem; color: #8a7a63; text-align: right; padding-top: .55rem; }
+  .cell.running .prompt { color: #c2762b; animation: cqblink 1s infinite; }
+  @keyframes cqblink { 50% { opacity: .35; } }
+  .code-area { flex: 1 1 auto; min-width: 0; }
+  .code-area textarea {
+    width: 100%; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .92rem;
+    border: 1.5px solid var(--line); border-radius: 10px; padding: .55rem .7rem; resize: none;
+    background: #fff; color: var(--ink); line-height: 1.55; overflow: hidden; min-height: 2.6rem; tab-size: 4;
+  }
+  .code-area textarea:focus { outline: 2px solid var(--accent); border-color: var(--accent-line); }
+  .cell-actions { display: flex; gap: .4rem; margin-top: .3rem; align-items: center; }
+  .output { margin: .3rem .5rem .6rem 6rem; }
+  .output pre { margin: 0 0 .4rem; padding: .5rem .7rem; border-radius: 8px; font-size: .88rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+  .output .stdout { background: #f7f2e6; }
+  .output .result { background: #fdf6ff; border: 1px solid #e6d4ef; }
+  .output .stderr, .output .error { background: #ffefef; color: #a33; border: 1px solid #f0c8c8; }
+  .output img { max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; margin-bottom: .4rem; }
+  #notice { display: none; background: #fff3d6; border: 2px solid var(--accent-line); border-radius: 12px;
+    padding: .6rem .9rem; margin-bottom: 1rem; }
+  #intake { margin-bottom: 1rem; }
+  #chatMessages { display: flex; flex-direction: column; gap: .55rem; margin: .7rem 0; }
+  .chat-message { white-space: pre-wrap; border-radius: 12px; padding: .55rem .8rem; max-width: 90%; }
+  .chat-message.assistant { background: #fff3d6; align-self: flex-start; }
+  .chat-message.user { background: #f3e7d2; align-self: flex-end; }
+  #chatForm { display: flex; gap: .5rem; }
+  #chatInput { flex: 1; min-width: 0; font: inherit; border: 1.5px solid var(--line); border-radius: 10px; padding: .5rem .7rem; }
+  #chatActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+  #courseProgress { color: #8a7a63; }
+  #loading { text-align: center; padding: 3rem 1rem; color: #8a7a63; }
+  .material-card { display: block; width: 100%; text-align: left; margin-bottom: .6rem; padding: .7rem .9rem; }
+  .material-card h3 { margin: 0 0 .15rem; font-size: 1.02rem; }
+  .material-card p { margin: 0; font-size: .9rem; color: #8a7a63; }
+  .material-card .meta { font-size: .8rem; color: #b09a76; margin-top: .35rem; }
+  @media (max-width: 760px) {
+    #layout { flex-direction: column; }
+    nav#lessons { position: static; flex-direction: row; flex-wrap: wrap; }
+    .prompt { flex-basis: 4rem; }
+    .output { margin-left: .5rem; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>📓 CurioQuest まなぶ <span style="font-weight:normal;font-size:.9rem">Python ライブラリ実習</span></h1>
+  <span class="who" id="sessionInfo">ようこそ！</span>
+  <button id="backBtn" hidden>← 教材一覧</button>
+  <button id="resetBtn" title="変数をすべて消してレッスン1からやり直す" hidden>🔄 リセット</button>
+  <a href="/"><button title="こどもホームへ戻る">🏠 ホーム</button></a>
+</header>
+
+<div id="layout">
+  <nav id="lessons" aria-label="レッスン一覧" hidden></nav>
+  <main>
+    <section id="home" class="card" aria-labelledby="homeTitle">
+      <h2 id="homeTitle" style="margin:.1rem 0">教材を選ぶ</h2>
+      <p style="margin:.25rem 0">保存済みの教材を選んで復習できるよ。チャットで新しい教材を作ることもできるよ。</p>
+      <div id="materialList"><div id="loading">ざいこ を よみこん でいます…</div></div>
+      <button id="newMaterialBtn" class="primary">💬 チャットで新しい教材を作る</button>
+    </section>
+    <section id="intake" class="card" aria-labelledby="intakeTitle" hidden>
+      <h2 id="intakeTitle" style="margin:.1rem 0">何を作りたい？何を学びたい？</h2>
+      <p style="margin:.25rem 0">やりたいことや気になる Python ライブラリを教えてください。話しながら、あなた向けの実習コースを作ります。</p>
+      <div id="chatMessages" aria-live="polite">
+        <div class="chat-message assistant">こんにちは！Python でやってみたいことや、学びたいライブラリはある？</div>
+      </div>
+      <form id="chatForm">
+        <input id="chatInput" autocomplete="off" maxlength="4000" placeholder="例: pandasで売上データを集計したい" aria-label="学びたいこと">
+        <button id="sendMessage" class="primary" type="submit">送信</button>
+      </form>
+      <div id="chatActions">
+        <button id="createCourse" class="primary" hidden>この内容でコースを作る</button>
+        <span id="courseProgress" role="status"></span>
+      </div>
+    </section>
+    <div id="notice"></div>
+    <div id="content" hidden></div>
+  </main>
+</div>
+
+<script>
+"use strict";
+// ---- 状態 ----
+const API = "/api/learning";
+// 教材ごとにカーネルセッションを持つ (ライブラリ別の venv で動くため共有できない)。
+const SESSION_KEY_PREFIX = "curioquest.learn.session:";
+let course = null;          // カリキュラム (GET /curriculum)
+let sessionId = null;       // カーネルセッション
+let sessionKey = SESSION_KEY_PREFIX + "default";
+let environmentName = "default"; // カーネルの実行環境名 ("default" or ライブラリ venv)
+let cellNo = 0;             // 直近で完了したセル番号 (In[n] 表示用)
+let currentLesson = 0;      // 表示中のレッスン
+let running = false;        // セル実行中はほかの実行を止める
+const advisorHistory = [];
+let advisorBrief = null;
+const lessonDone = new Set(); // 1つ以上セルを実行したレッスン
+
+// ---- 小さなマークダウンレンダラ (見出し/強調/コード/リスト/リンク) ----
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function inline(s) {
+  s = esc(s);
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
+function renderMarkdown(src) {
+  const out = [];
+  let inCode = false, listType = null;
+  const closeList = () => { if (listType) { out.push(listType === "ul" ? "</ul>" : "</ol>"); listType = null; } };
+  for (const raw of src.split("\n")) {
+    if (raw.trim().startsWith("```")) {
+      closeList();
+      out.push(inCode ? "</code></pre>" : "<pre><code>");
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) { out.push(esc(raw) + "\n"); continue; }
+    const line = raw.trimEnd();
+    let m;
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
+      closeList();
+      const n = m[1].length;
+      out.push("<h" + n + ">" + inline(m[2]) + "</h" + n + ">");
+    } else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) {
+      if (listType !== "ul") { closeList(); out.push("<ul>"); listType = "ul"; }
+      out.push("<li>" + inline(m[1]) + "</li>");
+    } else if ((m = line.match(/^\s*\d+\.\s+(.*)$/))) {
+      if (listType !== "ol") { closeList(); out.push("<ol>"); listType = "ol"; }
+      out.push("<li>" + inline(m[1]) + "</li>");
+    } else if (line.trim() === "") {
+      closeList();
+    } else {
+      closeList();
+      out.push('<p style="margin:.35rem 0">' + inline(line) + "</p>");
+    }
+  }
+  closeList();
+  if (inCode) out.push("</code></pre>");
+  return out.join("");
+}
+
+// ---- API 呼び出し ----
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    let detail = res.status + " " + res.statusText;
+    try { const j = await res.json(); if (j.detail) detail = j.detail; } catch (e) { /* ignore */ }
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
+  }
+  return res.status === 204 ? null : res.json();
+}
+const jpost = (path, body) => api(path, {
+  method: "post", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+});
+
+function showNotice(text) {
+  const n = document.getElementById("notice");
+  if (!text) { n.style.display = "none"; return; }
+  n.textContent = text;
+  n.style.display = "block";
+}
+
+function addChatMessage(role, text) {
+  const message = document.createElement("div");
+  message.className = "chat-message " + role;
+  message.textContent = text;
+  document.getElementById("chatMessages").appendChild(message);
+  message.scrollIntoView({ block: "nearest" });
+}
+
+document.getElementById("chatForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text) return;
+  advisorHistory.push({ role: "user", content: text });
+  addChatMessage("user", text);
+  input.value = "";
+  const send = document.getElementById("sendMessage");
+  send.disabled = true;
+  try {
+    const turn = await jpost(API + "/advisor", { messages: advisorHistory.slice(-40) });
+    advisorHistory.push({ role: "assistant", content: turn.reply });
+    addChatMessage("assistant", turn.reply);
+    advisorBrief = turn.ready ? turn.brief : null;
+    document.getElementById("createCourse").hidden = !advisorBrief;
+  } catch (err) {
+    addChatMessage("assistant", "相談の送信に失敗しました: " + String(err.message || err));
+  } finally {
+    send.disabled = false;
+    input.focus();
+  }
+});
+
+document.getElementById("createCourse").addEventListener("click", async () => {
+  if (!advisorBrief) return;
+  const button = document.getElementById("createCourse");
+  const progress = document.getElementById("courseProgress");
+  button.disabled = true;
+  progress.textContent = "コースを設計しています…";
+  try {
+    const created = await jpost(API + "/courses", {
+      brief: advisorBrief,
+      messages: advisorHistory.slice(-40),
+    });
+    let job;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      job = await api(API + "/courses/jobs/" + encodeURIComponent(created.jobId));
+      progress.textContent = job.progress.stage || "教材を作成しています…";
+      if (job.status === "error") throw new Error(job.error || "コースを作成できませんでした");
+    } while (job.status === "running");
+    course = await api(API + "/courses/" + encodeURIComponent(job.courseId));
+    await ensureSession(job.courseId, course.library);
+    updateSessionInfo();
+    currentLesson = 0;
+    lessonDone.clear();
+    showView(COURSE);
+    renderLesson();
+    progress.textContent = "コースができました！";
+    loadMaterials(); // 保存された教材一覧を裏で更新しておく
+    document.getElementById("content").scrollIntoView({ behavior: "smooth" });
+  } catch (err) {
+    progress.textContent = "コース作成に失敗しました: " + String(err.message || err);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ---- 画面切り替え (ホーム / チャット / レッスン) ----
+const HOME = "home", CHAT = "chat", COURSE = "course";
+let view = HOME;
+let materialsLoaded = false;
+
+function showView(next) {
+  view = next;
+  document.getElementById("home").hidden = next !== HOME;
+  document.getElementById("intake").hidden = next !== CHAT;
+  document.getElementById("content").hidden = next !== COURSE;
+  document.getElementById("lessons").hidden = next !== COURSE;
+  document.getElementById("backBtn").hidden = next === HOME;
+  document.getElementById("resetBtn").hidden = next !== COURSE;
+}
+
+async function loadMaterials() {
+  const list = document.getElementById("materialList");
+  try {
+    const data = await api(API + "/materials");
+    list.innerHTML = "";
+    for (const item of data.materials) {
+      const card = document.createElement("button");
+      card.className = "material-card";
+      const badge = item.static ? "📚 内蔵教材" : "✨ 生成した教材";
+      const created = item.createdAt ? " / 作成: " + esc(String(item.createdAt).slice(0, 10).replace(/-/g, "/")) : "";
+      card.innerHTML =
+        "<h3>" + esc(item.title) + "</h3>" +
+        "<p>" + esc(item.description) + "</p>" +
+        '<div class="meta">' + badge + " ・ " + item.lessonCount + " レッスン" + created + "</div>";
+      card.addEventListener("click", () => openMaterial(item));
+      list.appendChild(card);
+    }
+    materialsLoaded = true;
+  } catch (err) {
+    list.innerHTML = '<div class="card">教材一覧の読み込みに失敗しました: ' + esc(String(err.message || err)) + "</div>";
+    materialsLoaded = false;
+  }
+}
+
+async function openMaterial(item) {
+  showNotice("");
+  try {
+    course = item.static
+      ? await api(API + "/curriculum")
+      : await api(API + "/courses/" + encodeURIComponent(item.id));
+    await ensureSession(item.id, course.library);
+    updateSessionInfo();
+    currentLesson = 0;
+    lessonDone.clear();
+    showView(COURSE);
+    renderLesson();
+    window.scrollTo({ top: 0 });
+  } catch (err) {
+    showNotice("教材を開けませんでした: " + String(err.message || err) +
+      "（学習パッケージがはいって いない ときは uv sync --extra learn を おこない じてして ね）");
+  }
+}
+
+document.getElementById("newMaterialBtn").addEventListener("click", () => {
+  showView(CHAT);
+  document.getElementById("chatInput").focus();
+});
+
+document.getElementById("backBtn").addEventListener("click", () => {
+  showView(HOME);
+  loadMaterials();
+  window.scrollTo({ top: 0 });
+});
+
+// ---- セッション (ブラウザを開き直しても同じカーネルに変数が残る) ----
+// カーネルは教材 (ライブラリ) ごとに専用 venv で動くことがあるため、
+// セッション ID は教材ごとに localStorage へ保存する。
+async function ensureSession(scopeId, library) {
+  sessionKey = SESSION_KEY_PREFIX + (scopeId || "default");
+  const saved = localStorage.getItem(sessionKey);
+  if (saved) {
+    try {
+      const info = await api(API + "/sessions/" + saved);
+      sessionId = info.id;
+      cellNo = info.cellCount;
+      environmentName = info.environment || "default";
+      return;
+    } catch (e) { localStorage.removeItem(sessionKey); }
+  }
+  let info;
+  try {
+    info = await jpost(API + "/sessions", { library: library || null });
+  } catch (err) {
+    if (err.status === 409 && library) {
+      await prepareEnvironment(library);
+      info = await jpost(API + "/sessions", { library });
+    } else {
+      throw err;
+    }
+  }
+  sessionId = info.id;
+  cellNo = 0;
+  environmentName = info.environment || "default";
+  localStorage.setItem(sessionKey, sessionId);
+}
+
+// ライブラリ専用 venv をサーバー側バックグラウンドで作らせ、完了を待つ。
+async function prepareEnvironment(library) {
+  showNotice("「" + library + "」の実行環境をいまから用意するよ。数分かかることがあるので、そのまま待ってね…");
+  await jpost(API + "/environments", { library });
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const st = await api(API + "/environments?library=" + encodeURIComponent(library));
+    if (st.status === "ready") {
+      showNotice("実行環境の準備ができたよ！");
+      setTimeout(() => showNotice(""), 4000);
+      return;
+    }
+    if (st.status === "error") {
+      throw new Error(st.error || (library + " の実行環境を作れませんでした"));
+    }
+  }
+}
+
+function updateSessionInfo() {
+  const env = environmentName && environmentName !== "default"
+    ? "（" + environmentName + " 環境でうごいてるよ）"
+    : "";
+  document.getElementById("sessionInfo").textContent =
+    "これまでに " + cellNo + " セル うんよう したよ" + env;
+}
+
+// ---- レンダリング ----
+function buildNav() {
+  const nav = document.getElementById("lessons");
+  nav.innerHTML = "";
+  course.lessons.forEach((lesson, i) => {
+    const b = document.createElement("button");
+    const mark = lessonDone.has(i) ? ' <span class="done">✔</span>' : "";
+    b.innerHTML = (i + 1) + ". " + esc(lesson.title) + mark;
+    if (i === currentLesson) b.classList.add("active");
+    b.addEventListener("click", () => { currentLesson = i; renderLesson(); });
+    nav.appendChild(b);
+  });
+}
+
+function renderOutputs(pane, data) {
+  pane.innerHTML = "";
+  const add = (cls, text) => {
+    const pre = document.createElement("pre");
+    pre.className = cls;
+    pre.textContent = text.endsWith("\n") ? text.slice(0, -1) : text;
+    pane.appendChild(pre);
+  };
+  if (data.stdout) add("stdout", data.stdout);
+  if (data.stderr) add("stderr", data.stderr);
+  for (const img of data.images || []) {
+    const el = document.createElement("img");
+    el.alt = "グラフ";
+    el.src = "data:image/png;base64," + img;
+    pane.appendChild(el);
+  }
+  if (data.result) add("result", data.result);
+  if (!data.ok && data.error) add("error", data.error);
+}
+
+function renderLesson() {
+  buildNav();
+  const lesson = course.lessons[currentLesson];
+  const main = document.getElementById("content");
+  main.innerHTML = "";
+
+  const head = document.createElement("div");
+  head.className = "card";
+  head.innerHTML =
+    '<div class="lesson-head">' +
+    "<h2>レッスン " + (currentLesson + 1) + ": " + esc(lesson.title) + "</h2>" +
+    '<button class="primary" id="runAll">▶ このレッスンを ぜんぶ 実行</button>' +
+    "</div>" +
+    '<div class="objective">🎯 ' + esc(lesson.objective) + "</div>" +
+    '<p style="font-size:.9rem;color:#8a7a63;margin:.5rem 0 0">' +
+    "まえの レッスンの あたいは この カーネルに そのまま のこって いるよ。エラーが でたら ▶ を おして なおり ためしを しよう。</p>";
+  main.appendChild(head);
+
+  const codeCells = [];
+  lesson.cells.forEach((cell, idx) => {
+    const el = document.createElement("div");
+    el.className = "cell " + cell.kind;
+    if (cell.kind === "markdown") {
+      el.innerHTML = renderMarkdown(cell.source);
+      main.appendChild(el);
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "code-row";
+    const prompt = document.createElement("div");
+    prompt.className = "prompt";
+    prompt.textContent = "In [ ]:";
+    const areaWrap = document.createElement("div");
+    areaWrap.className = "code-area";
+    const ta = document.createElement("textarea");
+    ta.rows = 1;
+    ta.spellcheck = false;
+    ta.value = cell.source;
+    ta.setAttribute("aria-label", "レッスン" + (currentLesson + 1) + " セル" + (idx + 1));
+    const actions = document.createElement("div");
+    actions.className = "cell-actions";
+    const runBtn = document.createElement("button");
+    runBtn.className = "run";
+    runBtn.textContent = "▶ じっこう";
+    actions.appendChild(runBtn);
+    areaWrap.appendChild(ta);
+    areaWrap.appendChild(actions);
+    row.appendChild(prompt);
+    row.appendChild(areaWrap);
+    el.appendChild(row);
+    const pane = document.createElement("div");
+    pane.className = "output";
+    el.appendChild(pane);
+    main.appendChild(el);
+
+    const autosize = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+    ta.addEventListener("input", autosize);
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); runBtn.click(); }
+    });
+    runBtn.addEventListener("click", () => runCell(el, prompt, runBtn, pane));
+    codeCells.push({ el, prompt, runBtn, pane });
+    requestAnimationFrame(autosize);
+  });
+
+  document.getElementById("runAll").addEventListener("click", async () => {
+    for (const c of codeCells) {
+      // 1つ失敗したら自動実行は止める (つづく セルまで こわれるのを ふせる)
+      const ok = await runCell(c.el, c.prompt, c.runBtn, c.pane, true); // eslint-disable-line no-await-in-loop
+      if (!ok) break;
+    }
+  });
+}
+
+// ---- セル実行 ----
+async function runCell(el, promptEl, runBtn, pane, quietQueue) {
+  if (running) { if (!quietQueue) showNotice("まえの セルが おわってから じてしてね"); return false; }
+  running = true;
+  el.classList.add("running");
+  runBtn.disabled = true;
+  const ta = el.querySelector("textarea");
+  const code = ta.value.trim();
+  if (!code) { running = false; el.classList.remove("running"); runBtn.disabled = false; return false; }
+  try {
+    const data = await jpost(API + "/sessions/" + sessionId + "/execute", { code });
+    if (typeof data.cellNo === "number") {
+      cellNo = data.cellNo;
+      promptEl.textContent = "In [" + cellNo + "]:";
+      lessonDone.add(currentLesson);
+    }
+    renderOutputs(pane, data);
+    updateSessionInfo();
+    return !!data.ok;
+  } catch (err) {
+    renderOutputs(pane, { ok: false, error: String(err.message || err), stdout: "", stderr: "", images: [] });
+    if (String(err.message).indexOf("セッションが見つからない") >= 0) {
+      localStorage.removeItem(sessionKey);
+      showNotice("セッションが きれて しまったよ。ページを さいよみこみ してね。");
+    }
+    return false;
+  } finally {
+    running = false;
+    el.classList.remove("running");
+    runBtn.disabled = false;
+    buildNav();
+  }
+}
+
+// ---- リセット ----
+document.getElementById("resetBtn").addEventListener("click", async () => {
+  if (!sessionId) return;
+  if (!confirm("べんすう（変数）を ぜんぶ けして、レッスン1から やりなおす？")) return;
+  try {
+    const info = await jpost(API + "/sessions/" + sessionId + "/reset", {});
+    cellNo = info.cellCount;
+    lessonDone.clear();
+    updateSessionInfo();
+    renderLesson();
+    showNotice("リセット できたよ！ レッスン1から はじめよう。");
+  } catch (err) {
+    showNotice(String(err.message || err));
+  }
+});
+
+// ---- 起動 ----
+function boot() {
+  showView(HOME);
+  loadMaterials();
+}
+boot();
+</script>
+</body>
+</html>

@@ -150,3 +150,12 @@ CREATE TABLE IF NOT EXISTS usage_daily (
     used_seconds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (child_id, day)
 );
+
+-- Python ライブラリ実習: 動的生成した教材 (コース全体を JSON で保存し復習できるようにする)
+CREATE TABLE IF NOT EXISTS learning_materials (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    data        TEXT NOT NULL, -- Course.to_dict() の JSON
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);

@@ -7,6 +7,9 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import BaseModel
+from pydantic_ai.models import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
 
 from curioquest.config import Settings
 from curioquest.domain.models import MissionCategory, ThinkingSignal
@@ -18,10 +21,10 @@ from curioquest.llm import (
     LLMProvider,
     ThinkingEvaluation,
 )
-from curioquest.llm.factory import provider_from_settings
-from curioquest.llm.jsonutil import extract_json_object
+from curioquest.llm.factory import provider_from_settings, structured_from_settings
 from curioquest.llm.openai_compat import OpenAICompatLLM
 from curioquest.llm.prompts import evaluation_system_prompt, mission_system_prompt
+from curioquest.llm.structured import FakeStructuredLLM, PydAIStructuredLLM
 
 
 def make_llm(handler) -> OpenAICompatLLM:
@@ -35,23 +38,6 @@ def completion(content: str) -> httpx.Response:
         200,
         json={"choices": [{"message": {"role": "assistant", "content": content}}]},
     )
-
-
-class TestExtractJsonObject:
-    def test_plain_json(self) -> None:
-        assert extract_json_object('{"a": 1}') == {"a": 1}
-
-    def test_fenced_json(self) -> None:
-        text = '結果はこれです:\n```json\n{"a": 1}\n```\n以上'
-        assert extract_json_object(text) == {"a": 1}
-
-    def test_leading_text_and_nested_braces(self) -> None:
-        text = 'もちろん。 {"a": {"b": "}"}, "c": 2} 以上です'
-        assert extract_json_object(text) == {"a": {"b": "}"}, "c": 2}
-
-    def test_raises_when_absent(self) -> None:
-        with pytest.raises(ValueError):
-            extract_json_object("JSON はありません")
 
 
 class TestGenerateResponse:
@@ -69,16 +55,6 @@ class TestGenerateResponse:
         assert seen["model"] == "test-model"
         assert seen["messages"][0] == {"role": "system", "content": "s"}
         assert "temperature" in seen
-
-    def test_schema_path_parses_json(self) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content)
-            assert body["response_format"] == {"type": "json_object"}
-            return completion('前置き {"end": true} 後置き')
-
-        llm = make_llm(handler)
-        result = llm.generate_response([ChatMessage.user("x")], schema=lambda p: p["end"])
-        assert result is True
 
     def test_http_error_becomes_llm_error(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -156,18 +132,19 @@ class TestGenerateResponseStream:
 
 class TestEvaluateThinking:
     def test_parses_signals_and_flags(self) -> None:
-        captured: dict[str, Any] = {}
+        captured: list[str] = []
+        payload = {
+            "signals": ["explained_reason", "未知のコード", "hypothesis", "explained_reason"],
+            "shared_idea": True,
+            "summary": "光の反射を自分で説明できた",
+        }
 
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured.update(json.loads(request.content))
-            payload = {
-                "signals": ["explained_reason", "未知のコード", "hypothesis", "explained_reason"],
-                "shared_idea": True,
-                "summary": "光の反射を自分で説明できた",
-            }
-            return completion("```json\n" + json.dumps(payload, ensure_ascii=False) + "\n```")
+        def respond(messages, _info):
+            captured.extend(str(message) for message in messages)
+            return ModelResponse(parts=[TextPart(content=json.dumps(payload, ensure_ascii=False))])
 
-        llm = make_llm(handler)
+        llm = make_llm(lambda request: completion("unused"))
+        llm._structured = PydAIStructuredLLM(model=FunctionModel(respond))
         evaluation = llm.evaluate_thinking(
             [
                 ChatMessage.assistant("なぜだと思う？"),
@@ -177,22 +154,27 @@ class TestEvaluateThinking:
         assert evaluation.signals == [ThinkingSignal.EXPLAINED_REASON, ThinkingSignal.HYPOTHESIS]
         assert evaluation.shared_idea is True
         assert evaluation.summary is not None
-        assert "観察者" in captured["messages"][0]["content"]
-        assert captured["response_format"] == {"type": "json_object"}
+        assert "観察者" in "\n".join(captured)
 
     def test_invalid_json_raises(self) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            return completion("ごめん、よくわかりません")
-
-        llm = make_llm(handler)
+        llm = make_llm(lambda request: completion("unused"))
+        llm._structured = PydAIStructuredLLM(
+            model=FunctionModel(
+                lambda _messages, _info: ModelResponse(parts=[TextPart(content="違う")])
+            )
+        )
         with pytest.raises(LLMError):
             llm.evaluate_thinking([ChatMessage.user("えへへ")])
 
     def test_empty_signals_is_valid(self) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            return completion('{"signals": [], "shared_idea": false}')
-
-        llm = make_llm(handler)
+        llm = make_llm(lambda request: completion("unused"))
+        llm._structured = PydAIStructuredLLM(
+            model=FunctionModel(
+                lambda _messages, _info: ModelResponse(
+                    parts=[TextPart(content='{"signals": [], "shared_idea": false}')]
+                )
+            )
+        )
         evaluation = llm.evaluate_thinking([ChatMessage.user("しらない")])
         assert evaluation.signals == []
         assert evaluation.shared_idea is False
@@ -201,39 +183,50 @@ class TestEvaluateThinking:
 
 class TestGenerateMission:
     def test_parses_mission(self) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content)
-            assert "ゲームデザイナー" in body["messages"][0]["content"]
-            payload = {
-                "title": "かべの ひび の ひみつ",
-                "category": "reasoning",
-                "initial_question": "かべの ひび、なにも つかわずに ふさぐには？",
-                "target_skills": ["observation", "hypothesis"],
-                "estimated_minutes": 4,
-            }
-            return completion(json.dumps(payload, ensure_ascii=False))
+        captured: list[str] = []
+        payload = {
+            "title": "かべの ひび の ひみつ",
+            "category": "reasoning",
+            "initial_question": "かべの ひび、なにも つかわずに ふさぐには？",
+            "target_skills": ["observation", "hypothesis"],
+            "estimated_minutes": 4,
+        }
 
-        llm = make_llm(handler)
+        def respond(messages, _info):
+            captured.extend(str(message) for message in messages)
+            return ModelResponse(parts=[TextPart(content=json.dumps(payload, ensure_ascii=False))])
+
+        llm = make_llm(lambda request: completion("unused"))
+        llm._structured = PydAIStructuredLLM(model=FunctionModel(respond))
         mission = llm.generate_mission({"nickname": "あおい"}, ["そらは どうして あおい？"])
         assert mission.category is MissionCategory.REASONING
         assert mission.target_skills == ["observation", "hypothesis"]
         assert mission.estimated_minutes == 4
+        assert "ゲームデザイナー" in "\n".join(captured)
 
     def test_unknown_category_falls_back(self) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            payload = {"title": "t", "category": "horror", "initial_question": "q"}
-            return completion(json.dumps(payload, ensure_ascii=False))
-
-        llm = make_llm(handler)
+        payload = {"title": "t", "category": "horror", "initial_question": "q"}
+        llm = make_llm(lambda request: completion("unused"))
+        llm._structured = PydAIStructuredLLM(
+            model=FunctionModel(
+                lambda _messages, _info: ModelResponse(
+                    parts=[TextPart(content=json.dumps(payload, ensure_ascii=False))]
+                )
+            )
+        )
         mission = llm.generate_mission({})
         assert mission.category is MissionCategory.CURIOSITY
         assert mission.estimated_minutes == 3
 
     def test_missing_required_field_raises(self) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            return completion('{"title": "だけ"}')
-
-        llm = make_llm(handler)
+        llm = make_llm(lambda request: completion("unused"))
+        llm._structured = PydAIStructuredLLM(
+            model=FunctionModel(
+                lambda _messages, _info: ModelResponse(
+                    parts=[TextPart(content='{"title": "だけ"}')]
+                )
+            )
+        )
         with pytest.raises(LLMError):
             llm.generate_mission({})
 
@@ -282,9 +275,32 @@ class TestFactory:
     def test_fake_scheme_returns_fake(self) -> None:
         provider = provider_from_settings(Settings(llm_base_url="fake://localhost"))
         assert isinstance(provider, FakeLLM)
+        assert isinstance(
+            structured_from_settings(Settings(llm_base_url="fake://localhost")), FakeStructuredLLM
+        )
 
     def test_default_returns_compat(self) -> None:
         provider = provider_from_settings(
             Settings(llm_base_url="http://ollama:11434/v1", llm_model="qwen2.5")
         )
         assert isinstance(provider, OpenAICompatLLM)
+
+
+class TestPydAIStructuredLLM:
+    def test_returns_validated_pydantic_output(self) -> None:
+        class Answer(BaseModel):
+            answer: str
+
+        structured = PydAIStructuredLLM(
+            model=FunctionModel(
+                lambda _messages, _info: ModelResponse(parts=[TextPart(content='{"answer":"42"}')])
+            )
+        )
+        assert structured.complete(Answer, system="s", prompt="p").answer == "42"
+
+    def test_fake_validates_fixture_using_output_model(self) -> None:
+        class Answer(BaseModel):
+            answer: str
+
+        structured = FakeStructuredLLM([{"answer": "42"}])
+        assert structured.complete(Answer, system="s", prompt="p").answer == "42"

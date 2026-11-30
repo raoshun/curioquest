@@ -253,9 +253,9 @@ def test_maybe_idle_closes_session_after_window(store: DataStore) -> None:
 class _SlowLLM(FakeLLM):
     """応答生成に意図的に待ち時間を入れ、並行ターンが干渉しやすくする（テスト専用）。"""
 
-    def generate_response(self, messages, schema=None, *, temperature=None):  # type: ignore[no-untyped-def]
+    def generate_response(self, messages, *, temperature=None):  # type: ignore[no-untyped-def]
         time.sleep(0.05)
-        return super().generate_response(messages, schema=schema, temperature=temperature)
+        return super().generate_response(messages, temperature=temperature)
 
 
 def test_concurrent_same_session_turns_are_serialized(store: DataStore) -> None:
@@ -299,8 +299,8 @@ class _BlockingOnlyLLM:
     def __init__(self, responses: list[str]) -> None:
         self._fake = FakeLLM(responses=responses)
 
-    def generate_response(self, messages, schema=None, *, temperature=None):  # noqa: ANN001, ANN201
-        return self._fake.generate_response(messages, schema, temperature=temperature)
+    def generate_response(self, messages, *, temperature=None):  # noqa: ANN001, ANN201
+        return self._fake.generate_response(messages, temperature=temperature)
 
     def evaluate_thinking(self, conversation):  # noqa: ANN001
         return self._fake.evaluate_thinking(conversation)
