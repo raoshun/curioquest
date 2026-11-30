@@ -19,6 +19,7 @@ def course_from_dict(data: dict[str, Any]) -> Course:
     return Course(
         title=str(data.get("title", "")),
         description=str(data.get("description", "")),
+        library=str(data.get("library", "")),
         lessons=[
             Lesson(
                 id=str(lesson.get("id", "")),
@@ -42,9 +43,7 @@ class LearningMaterials:
 
     def save(self, course_id: str, course: Course) -> None:
         payload = course.to_dict()
-        row = self._db.query_one(
-            "SELECT id FROM learning_materials WHERE id = ?", (course_id,)
-        )
+        row = self._db.query_one("SELECT id FROM learning_materials WHERE id = ?", (course_id,))
         if row is None:
             self._db.execute(
                 "INSERT INTO learning_materials (id, title, description, data) VALUES (?, ?, ?, ?)",
@@ -60,6 +59,7 @@ class LearningMaterials:
         rows = self._db.query(
             """
             SELECT id, title, description, created_at,
+                   json_extract(data, '$.library') AS library,
                    (SELECT COUNT(*) FROM json_each(json_extract(data, '$.lessons'))) AS lesson_count
             FROM learning_materials
             ORDER BY created_at DESC, id DESC
@@ -72,6 +72,7 @@ class LearningMaterials:
                 "id": row["id"],
                 "title": row["title"],
                 "description": row["description"],
+                "library": row["library"] or "",
                 "lessonCount": row["lesson_count"],
                 "createdAt": row["created_at"],
                 "static": False,
@@ -80,9 +81,7 @@ class LearningMaterials:
         ]
 
     def load(self, course_id: str) -> Course | None:
-        row = self._db.query_one(
-            "SELECT data FROM learning_materials WHERE id = ?", (course_id,)
-        )
+        row = self._db.query_one("SELECT data FROM learning_materials WHERE id = ?", (course_id,))
         if row is None:
             return None
         return course_from_dict(json.loads(row["data"]))

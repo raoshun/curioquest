@@ -72,8 +72,13 @@ class CellResult:
 class PythonKernel:
     """1 学習セッションに対応する別プロセス REPL。状態はプロセス内に保持される。"""
 
-    def __init__(self, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    def __init__(
+        self, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS, executable: str | None = None
+    ) -> None:
         self.timeout_seconds = timeout_seconds
+        # カーネルを起動する Python インタプリタ (既定はサーバー自身の venv)。
+        # ライブラリ専用の venv を使いたい場合はその bin/python を渡す。
+        self.executable = executable or sys.executable
         self._proc: subprocess.Popen | None = None
         self._pipe_out: int | None = None
         self._ids = itertools.count(1)
@@ -86,7 +91,7 @@ class PythonKernel:
         read_fd, write_fd = os.pipe()
         try:
             self._proc = subprocess.Popen(
-                [sys.executable, "-u", str(_WORKER)],
+                [self.executable, "-u", str(_WORKER)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

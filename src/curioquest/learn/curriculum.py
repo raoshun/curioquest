@@ -55,12 +55,15 @@ class Course:
 
     title: str
     description: str
+    # この教材が教えるライブラリ (pip パッケージ名)。空文字なら未指定 (サーバー環境で実行)。
+    library: str = ""
     lessons: list[Lesson] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "title": self.title,
             "description": self.description,
+            "library": self.library,
             "lessons": [lesson.to_dict() for lesson in self.lessons],
         }
 
@@ -75,6 +78,7 @@ def _code(text: str) -> Cell:
 
 SKLEARN_COURSE = Course(
     title="scikit-learn ではじめる機械学習入門",
+    library="scikit-learn",
     description=(
         "アヤメ（IRIS）データを題材に、Jupyter Notebook と同じようにセルを 1 つずつ実行しながら、"
         "scikit-learn の基本的な流れ（データの読み込み → 学習 → 予測 → 評価）を"

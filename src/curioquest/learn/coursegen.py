@@ -244,7 +244,8 @@ class CourseGenerator:
             )
             if on_progress:
                 on_progress(index + 1, total, f"{index + 1}/{total}: {plan['title']} を作成")
-        return Course(title=title, description=description, lessons=lessons)
+        library_slug = str(brief.get("library", "")).strip()
+        return Course(title=title, description=description, library=library_slug, lessons=lessons)
 
     # -- 内部 ---------------------------------------------------------------
 
