@@ -141,6 +141,9 @@ MVPで必要な主要テーブルを定義する。
 | GET | /api/learning/materials | 保存済み教材の一覧（内蔵コースが先頭） |
 | GET | /api/learning/courses/jobs/{job_id} | 作成進捗の取得 |
 | GET | /api/learning/courses/{course_id} | 作成済みコースの取得 |
+| GET | /api/learning/environments | ライブラリ別カーネル環境の状態一覧（`?library=` で単一取得） |
+| POST | /api/learning/environments | 指定ライブラリの仮想環境準備を開始（202） |
+| POST | /api/learning/courses/{course_id}/sessions | セッション作成（`{"library": ...}` で実行環境を選択、未準備なら 409） |
 
 音声認識については、フロントエンドから音声を送信するAPIを別途用意する。
 長時間の音声接続が必要になった場合は、WebSocketへの移行も検討する。
