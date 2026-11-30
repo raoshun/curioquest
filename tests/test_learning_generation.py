@@ -198,6 +198,7 @@ def test_generated_material_persists_across_restarts(tmp_path) -> None:
             "id": course_id,
             "title": "pandasでデータを集計しよう",
             "description": "表データの読み込みから集計までを試します。",
+            "library": "pandas",
             "lessonCount": 3,
             "createdAt": saved[0]["createdAt"],
             "static": False,
