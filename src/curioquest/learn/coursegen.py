@@ -20,7 +20,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from curioquest.learn.curriculum import Cell, Course, Lesson
 from curioquest.learn.materials import LearningMaterials
 from curioquest.llm.base import LLMError
-from curioquest.llm.structured import StructuredLLM
+from curioquest.llm.structured import Completed, StreamEvent, StructuredLLM
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +360,39 @@ class SyllabusDesigner:
         history: Sequence[Mapping[str, str]],
         current: SyllabusOutput | None = None,
     ) -> SyllabusTurn:
+        output = self._llm.complete(
+            SyllabusConversationOutput,
+            system=syllabus_chat_system_prompt(),
+            prompt=self._prompt(brief, history, current),
+            temperature=0.5,
+        )
+        return self._to_turn(output)
+
+    def converse_stream(
+        self,
+        brief: Mapping[str, str],
+        history: Sequence[Mapping[str, str]],
+        current: SyllabusOutput | None = None,
+    ) -> Iterator[StreamEvent]:
+        """思考・返信の差分を yield し、最後に Completed(SyllabusTurn) を返す。"""
+        raw = self._llm.complete_stream(  # type: ignore[attr-defined]
+            SyllabusConversationOutput,
+            system=syllabus_chat_system_prompt(),
+            prompt=self._prompt(brief, history, current),
+            temperature=0.5,
+        )
+        for event in raw:
+            if isinstance(event, Completed):
+                yield Completed(self._to_turn(event.result))
+            else:
+                yield event
+
+    @staticmethod
+    def _prompt(
+        brief: Mapping[str, str],
+        history: Sequence[Mapping[str, str]],
+        current: SyllabusOutput | None,
+    ) -> str:
         blocks = [
             _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
             _user_block("会話の終わり際", _transcript_text(history)),
@@ -369,12 +402,10 @@ class SyllabusDesigner:
             blocks.append(_user_block("現在のシラバス", current_json))
         else:
             blocks.append(_user_block("現在のシラバス", "（まだ無い。最初の案を作って）"))
-        output = self._llm.complete(
-            SyllabusConversationOutput,
-            system=syllabus_chat_system_prompt(),
-            prompt="\n\n".join(blocks),
-            temperature=0.5,
-        )
+        return "\n\n".join(blocks)
+
+    @staticmethod
+    def _to_turn(output: SyllabusConversationOutput) -> SyllabusTurn:
         return SyllabusTurn(
             reply=output.reply.strip(),
             confirmed=output.confirmed,

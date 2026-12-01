@@ -7,13 +7,13 @@ LLM の構造化出力は PydanticAI に委ね、検証済みの応答を返す�
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from curioquest.llm.structured import StructuredLLM
+from curioquest.llm.structured import Completed, StreamEvent, StructuredLLM
 
 MAX_HISTORY_MESSAGES = 20
 
@@ -90,15 +90,37 @@ class LearningAdvisor:
         self._llm = llm
 
     def converse(self, history: Sequence[Mapping[str, str]]) -> AdvisorTurn:
+        output = self._llm.complete(
+            AdvisorReply,
+            system=advisor_system_prompt(),
+            prompt=self._transcript(history),
+            temperature=0.4,
+        )
+        return self._to_turn(output)
+
+    def converse_stream(self, history: Sequence[Mapping[str, str]]) -> Iterator[StreamEvent]:
+        """思考・返信の差分を yield し、最後に Completed(AdvisorTurn) を返す。"""
+        raw = self._llm.complete_stream(  # type: ignore[attr-defined]
+            AdvisorReply,
+            system=advisor_system_prompt(),
+            prompt=self._transcript(history),
+            temperature=0.4,
+        )
+        for event in raw:
+            if isinstance(event, Completed):
+                yield Completed(self._to_turn(event.result))
+            else:
+                yield event
+
+    @staticmethod
+    def _transcript(history: Sequence[Mapping[str, str]]) -> str:
         transcript: list[str] = []
         for item in list(history)[-MAX_HISTORY_MESSAGES:]:
             speaker = "アドバイザー" if item.get("role") == "assistant" else "学習者"
             transcript.append(f"{speaker}: {item.get('content', '')}")
-        output = self._llm.complete(
-            AdvisorReply,
-            system=advisor_system_prompt(),
-            prompt="\n".join(transcript) or "学習者との会話はまだありません。",
-            temperature=0.4,
-        )
+        return "\n".join(transcript) or "学習者との会話はまだありません。"
+
+    @staticmethod
+    def _to_turn(output: AdvisorReply) -> AdvisorTurn:
         brief = {key: value for key, value in output.brief.model_dump().items() if value.strip()}
         return AdvisorTurn(reply=output.reply.strip(), ready=output.ready, brief=brief)

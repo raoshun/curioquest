@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import atexit
 import importlib.util
+import json
 import logging
-from collections.abc import Mapping
+import queue
+import threading
+from collections.abc import Iterator, Mapping
 from typing import Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -37,7 +41,7 @@ from curioquest.learn.kernel import KernelDied
 from curioquest.learn.materials import LearningMaterials
 from curioquest.learn.sessions import LearningSessions
 from curioquest.llm.base import LLMError
-from curioquest.llm.structured import StructuredLLM
+from curioquest.llm.structured import Completed, ReplyDelta, StreamEvent, StructuredLLM
 
 logger = logging.getLogger("curioquest.api.learning")
 
@@ -164,6 +168,22 @@ def add_learning_routes(
             raise HTTPException(status_code=502, detail="シラバスの相談ができませんでした") from exc
         return turn.to_dict()
 
+    @app.post(f"{API}/learning/advisor/stream")
+    def learning_advisor_stream(body: AdvisorIn, request: Request) -> StreamingResponse:
+        """アドバイザー相談を SSE で 1 ターン。thinking/delta/turn を逐次配信する。"""
+        structured = _require_streaming_structured(request)
+        history = [message.model_dump() for message in body.messages]
+        events = LearningAdvisor(structured).converse_stream(history)
+        return _structured_stream_response(events, "アドバイザーの応答を作れませんでした")
+
+    @app.post(f"{API}/learning/syllabus/stream")
+    def learning_syllabus_stream(body: SyllabusIn, request: Request) -> StreamingResponse:
+        """シラバス相談を SSE で 1 ターン。thinking/delta/turn を逐次配信する。"""
+        structured = _require_streaming_structured(request)
+        history = [message.model_dump() for message in body.messages]
+        events = SyllabusDesigner(structured).converse_stream(body.brief, history, body.syllabus)
+        return _structured_stream_response(events, "シラバスの相談ができませんでした")
+
     @app.post(f"{API}/learning/courses", status_code=202)
     def learning_course_create(
         body: CourseIn,
@@ -274,6 +294,79 @@ def _require_structured(request: Request) -> StructuredLLM:
     if structured is None:
         raise HTTPException(status_code=503, detail="構造化 LLM が設定されていません")
     return structured
+
+
+def _require_streaming_structured(request: Request) -> StructuredLLM:
+    structured = _require_structured(request)
+    if not hasattr(structured, "complete_stream"):
+        raise HTTPException(status_code=503, detail="この構成ではストリーミング相談できません")
+    return structured
+
+
+_STREAM_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
+_STREAM_KEEPALIVE_SEC = 15.0
+
+
+def _sse(payload: dict[str, object]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _structured_stream_response(
+    events: Iterator[StreamEvent], fail_detail: str
+) -> StreamingResponse:
+    """構造化 LM ストリームイベント SSE に変換。`thinking` は表示専用。
+
+    thought → `{{"type": "thinking", "text": ...}}`
+    reply 差分 → `{{"type": "delta", "text": ...}}`
+    確定 → `{{"type": "turn", "turn": {{...}}}}`（非ストリーム版と同じ JSON）
+    """
+    event_queue: queue.Queue[str | None] = queue.Queue(maxsize=200)
+
+    _SENTINEL = None
+
+    def put(item: str | None) -> None:
+        # イベントが溢れても対話を止めない。Client 切断時 (GeneratorExit) もここで抜ける。
+        while True:
+            try:
+                event_queue.put(item, timeout=5.0)
+                return
+            except queue.Full:
+                continue
+
+    def worker() -> None:
+        try:
+            for event in events:
+                if isinstance(event, Completed):
+                    put(_sse({"type": "turn", "turn": event.result.to_dict()}))
+                elif isinstance(event, ReplyDelta):
+                    put(_sse({"type": "delta", "text": event.text}))
+                else:  # ThoughtDelta
+                    put(_sse({"type": "thinking", "text": event.text}))
+        except LLMError as exc:
+            logger.warning("学習チャットのストリーミングに失敗: %s", exc)
+            put(_sse({"type": "error", "detail": fail_detail, "status": 502}))
+        except Exception:
+            logger.exception("学習チャットのストリーミングで想定外エラー")
+            put(_sse({"type": "error", "detail": fail_detail, "status": 502}))
+        finally:
+            put(_SENTINEL)
+
+    def drain() -> Iterator[str]:
+        while True:
+            try:
+                item = event_queue.get(timeout=_STREAM_KEEPALIVE_SEC)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is _SENTINEL:
+                break
+            yield item
+
+    threading.Thread(target=worker, daemon=True, name="cq-learn-stream").start()
+    return StreamingResponse(drain(), media_type="text/event-stream", headers=_STREAM_HEADERS)
 
 
 def _generate_course_job(
