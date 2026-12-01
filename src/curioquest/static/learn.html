@@ -248,18 +248,19 @@ function createStreamingMessage() {
   message.appendChild(reply);
   document.getElementById("chatMessages").appendChild(message);
   message.scrollIntoView({ block: "nearest" });
-  let thought = null;
+  let thought = null; // { details, summary, pre } を保持する（DOM 要素そのものは返さない）
   const ensureThought = () => {
     if (thought) return thought;
-    thought = document.createElement("details");
-    thought.className = "chat-thought";
-    thought.open = true;
+    const details = document.createElement("details");
+    details.className = "chat-thought";
+    details.open = true;
     const summary = document.createElement("summary");
     summary.textContent = "💭 思考中…";
     const pre = document.createElement("pre");
-    thought.append(summary, pre);
-    message.insertBefore(thought, reply);
-    return { thought, summary, pre };
+    details.append(summary, pre);
+    message.insertBefore(details, reply);
+    thought = { details, summary, pre };
+    return thought;
   };
   return {
     message,
@@ -269,16 +270,16 @@ function createStreamingMessage() {
       message.scrollIntoView({ block: "nearest" });
     },
     delta: (text) => {
-      if (thought) { thought.open = false; thought.querySelector("summary").textContent = "💭 考えたこと"; }
+      if (thought) { thought.details.open = false; thought.summary.textContent = "💭 考えたこと"; }
       reply.textContent += text;
       message.scrollIntoView({ block: "nearest" });
     },
     settle: (finalText) => {
-      if (thought) thought.remove();
+      if (thought) thought.details.remove();
       reply.textContent = finalText;
     },
     fail: (detail) => {
-      if (thought) thought.remove();
+      if (thought) thought.details.remove();
       message.classList.add("stream-failed");
       reply.textContent = (reply.textContent ? reply.textContent + "\n" : "") + detail;
     },
