@@ -1,7 +1,9 @@
 """scikit-learn インタラクティブ学習 API。
 
 ノートブック風の UI（/learn）から呼ばれる、カリキュラム取得と
-カーネルセッション操作を提供する。重たいセル実行（学習は数秒かかる）は
+カーネルセッション操作を提供する。教材作成は
+アドバイザー相談 → シラバス相談（会話で確定） → レッスン生成 の順で進む。
+重たいセル実行（学習は数秒かかる）は
 スレッドプールで実行し、イベントループを止めない。
 
 家族向けホーム LAN 利用を想定した機能で、カーネルはサーバー権限で
@@ -23,7 +25,13 @@ from starlette.concurrency import run_in_threadpool
 from curioquest.api.deps import API, AppComponents, cq
 from curioquest.learn import SKLEARN_COURSE, CellResult
 from curioquest.learn.advisor import LearningAdvisor
-from curioquest.learn.coursegen import CourseGenerator, GeneratedCourses, _Job
+from curioquest.learn.coursegen import (
+    CourseGenerator,
+    GeneratedCourses,
+    SyllabusDesigner,
+    SyllabusOutput,
+    _Job,
+)
 from curioquest.learn.environments import KernelEnvironments
 from curioquest.learn.kernel import KernelDied
 from curioquest.learn.materials import LearningMaterials
@@ -50,9 +58,18 @@ class AdvisorIn(BaseModel):
     messages: list[ConversationMessage] = Field(max_length=40)
 
 
+class SyllabusIn(BaseModel):
+    brief: dict[str, str]
+    messages: list[ConversationMessage] = Field(max_length=40)
+    # 相談中に確定しつつあるシラバス。最初は None、以降は毎回最新のものを送る。
+    syllabus: SyllabusOutput | None = None
+
+
 class CourseIn(BaseModel):
     brief: dict[str, str]
     messages: list[ConversationMessage] = Field(max_length=40)
+    # 会話で確定したシラバス。これが無い状態でコース生成は始めない。
+    syllabus: SyllabusOutput
 
 
 class SessionIn(BaseModel):
@@ -133,12 +150,27 @@ def add_learning_routes(
             ) from exc
         return turn.to_dict()
 
+    @app.post(f"{API}/learning/syllabus")
+    async def learning_syllabus(body: SyllabusIn, request: Request) -> dict:
+        """シラバス相談の 1 ターン。案の作成・改訂し、学習者が納得したら confirmed を返す。"""
+        structured = _require_structured(request)
+        history = [message.model_dump() for message in body.messages]
+        try:
+            turn = await run_in_threadpool(
+                SyllabusDesigner(structured).converse, body.brief, history, body.syllabus
+            )
+        except LLMError as exc:
+            logger.warning("シラバス相談の応答に失敗: %s", exc)
+            raise HTTPException(status_code=502, detail="シラバスの相談ができませんでした") from exc
+        return turn.to_dict()
+
     @app.post(f"{API}/learning/courses", status_code=202)
     def learning_course_create(
         body: CourseIn,
         request: Request,
         background_tasks: BackgroundTasks,
     ) -> dict[str, str]:
+        """会話で確定したシラバスをもとにレッスン生成ジョブを開始する。"""
         structured = _require_structured(request)
         job = generated_courses.new_job()
         history = [message.model_dump() for message in body.messages]
@@ -149,6 +181,7 @@ def add_learning_routes(
             job,
             body.brief,
             history,
+            body.syllabus,
         )
         return {"jobId": job.id}
 
@@ -249,12 +282,13 @@ def _generate_course_job(
     job: _Job,
     brief: Mapping[str, str],
     history: list[dict[str, str]],
+    syllabus: SyllabusOutput,
 ) -> None:
     def update_progress(done: int, total: int, stage: str) -> None:
         courses.update_job(job, done=done, total=total, stage=stage)
 
     try:
-        course = CourseGenerator(structured).generate(brief, history, update_progress)
+        course = CourseGenerator(structured).generate(brief, history, syllabus, update_progress)
         course_id = courses.add(course)
         courses.update_job(job, status="done", course_id=course_id, stage="完了")
     except LLMError as exc:

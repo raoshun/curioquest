@@ -1,9 +1,13 @@
 """ヒアリング結果からノートブック形式の学習コースを動的生成する。
 
-生成は 2 段階にする:
-1. シラバス生成 — コース全体（タイトル・説明・レッスン一覧）を設計させる。
-2. レッスン生成 — 1 レッスンぶんセルを 1 回ずつ作らせる。
+生成は 3 段階にする:
+1. シラバス相談 — コース全体（タイトル・説明・レッスン一覧）を設計し、
+   会話でユーザーと合意形成する (`SyllabusDesigner`)。
+2. シラバス確定 — ユーザーが承認したシラバスをコース生成リクエストに渡す。
+3. レッスン生成 — 確定シラバスをもとに 1 レッスンぶんセルを 1 回ずつ作らせる。
 
+レッスン生成前にシラバスを会話で確定させることで、見当違いの教材に
+LLM 呼び出し N 回ぶんを費やすのを防ぐ。
 1 レッスン = 1 回の LLM 呼び出しにすると、ローカルの小規模モデルでも
 構造化出力の検証負担が小さく、進捗を刻める。出力モデルと再試行は PydanticAI が扱う。
 """
@@ -61,6 +65,22 @@ class SyllabusOutput(BaseModel):
         return value
 
 
+class SyllabusConversationOutput(BaseModel):
+    """シラバス相談 1 ターン分の LLM 出力（応答 + 最新版シラバス）。"""
+
+    reply: str = Field(min_length=1)
+    confirmed: bool = False
+    syllabus: SyllabusOutput
+
+    @field_validator("reply")
+    @classmethod
+    def nonempty_reply(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("reply は空にできません")
+        return value
+
+
 class LessonCellOutput(BaseModel):
     kind: Literal["markdown", "code"]
     source: str = Field(min_length=1)
@@ -102,21 +122,32 @@ def _example_lesson() -> str:
     return f"タイトル: {lesson.title}\n目的: {lesson.objective}\n{cells}"
 
 
-def syllabus_system_prompt() -> str:
+def syllabus_chat_system_prompt() -> str:
     return (
         "あなたは Python ライブラリを学ぶ実習コースのカリキュラムデザイナーです。\n\n"
-        "ブリーフ（ライブラリ・ゴール・レベル）と会話から、"
-        "Jupyter ノートブック風の対話的レッスン 3〜8 コマのコースを計画します。\n\n"
-        "方針:\n"
+        "ブリーフ（ライブラリ・ゴール・レベル）と会話をもとに、教材のシラバス"
+        "（コースタイトル・説明・レッスン一覧）を学習者と一緒に決めます。\n"
+        "シラバスがまだ無いときは最初の案を作り、reply で内容をやさしく説明して"
+        "「これで大丈夫そう？ 変えたいところある？」と意見を聞く。\n"
+        "現在のシラバスが渡されているときは、会話の内容で更新するかどうか決める:\n"
+        "- 変更要望があれば、そこだけを取り入れた改訂版を syllabus に返す。\n"
+        "- 要望が無い・質問だけの場合は現在のシラバスをそのまま返す。\n"
+        "- 学習者が「これでお願い」「OK」と納得したら confirmed を true にし、"
+        "reply で「このシラバスでコースを作りましょう」と促す。\n\n"
+        "シラバスの方針（案を作るときも厳守）:\n"
+        "- Jupyter ノートブック風の対話的レッスン 3〜8 コマ。\n"
         "- タイトル・説明・レッスン名はすべて日本語。説明は 1〜2 文。\n"
         "- 「データを触る → 試す → 結果が見える」の順で、少しずつ難しくなる組み立てにする。\n"
         "- ネット接続やインターネット上のファイル、ローカルファイル読み込みは禁止。"
         "データはライブラリ同梱のサンプルか、numpy / random で合成したものだけ使う。\n"
         "- 最後のレッスンは総合演習とまとめにする。\n\n"
-        "出力は必ず次の形の JSON のみ。JSON の外に説明文を書かない:\n"
-        '{"title": "コースタイトル", "description": "説明",'
+        "reply は日本語で 1〜4 文。出力は必ず次の形の JSON のみ。"
+        "JSON の外に説明文を書かない:\n"
+        '{"reply": "学習者への返信",'
+        ' "confirmed": false,'
+        ' "syllabus": {"title": "コースタイトル", "description": "説明",'
         ' "lessons": [{"id": "slug-1", "title": "レッスン名",'
-        ' "objective": "このレッスンの目的"}]}\n'
+        ' "objective": "このレッスンの目的"}]}}\n'
         "id は英小文字・数字・ハイフンの短いスラッグ。lesson 数は 3〜8。"
     )
 
@@ -202,7 +233,7 @@ class _Job:
 
 
 class CourseGenerator:
-    """ブリーフ + 会話からコースを組み立てる。1 生成につき LLM を 1+N 回呼ぶ。"""
+    """確定済みシラバスをもとにレッスン本体を組み立てる。1 生成につき LLM を N 回呼ぶ。"""
 
     def __init__(self, llm: StructuredLLM) -> None:
         self._llm = llm
@@ -211,9 +242,9 @@ class CourseGenerator:
         self,
         brief: Mapping[str, str],
         history: Sequence[Mapping[str, str]],
+        syllabus: SyllabusOutput,
         on_progress: ProgressCallback | None = None,
     ) -> Course:
-        syllabus = self._generate_syllabus(brief, history)
         title = syllabus.title.strip()
         description = syllabus.description.strip()
         lesson_plans = [
@@ -227,7 +258,7 @@ class CourseGenerator:
         library = str(brief.get("library", "")).strip() or "Python"
         total = len(lesson_plans)
         if on_progress:
-            on_progress(0, total, f"シラバス完成（{total} レッスン）")
+            on_progress(0, total, f"シラバス確定（{total} レッスン）")
         lessons: list[Lesson] = []
         for index, plan in enumerate(lesson_plans):
             cells = self._generate_lesson_cells(
@@ -248,23 +279,6 @@ class CourseGenerator:
         return Course(title=title, description=description, library=library_slug, lessons=lessons)
 
     # -- 内部 ---------------------------------------------------------------
-
-    def _generate_syllabus(
-        self, brief: Mapping[str, str], history: Sequence[Mapping[str, str]]
-    ) -> SyllabusOutput:
-        user = "\n\n".join(
-            [
-                _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
-                _user_block("会話の終わり際", _transcript_text(history)),
-                _user_block("手本となるレッスン（同じ親切さ・分量感で作る）", _example_lesson()),
-            ]
-        )
-        return self._llm.complete(
-            SyllabusOutput,
-            system=syllabus_system_prompt(),
-            prompt=user,
-            temperature=0.5,
-        )
 
     def _generate_lesson_cells(
         self,
@@ -310,6 +324,62 @@ class CourseGenerator:
                         exc,
                     )
         raise last_error  # pragma: no cover - attempts >= 1 なので必ず try を経る
+
+
+# ---------------------------------------------------------------------------
+# シラバス相談（レッスン生成前の合意形成）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SyllabusTurn:
+    """シラバス相談 1 ターン分の応答。シラバスは毎回最新版を返す。"""
+
+    reply: str
+    confirmed: bool = False
+    syllabus: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"reply": self.reply, "confirmed": self.confirmed, "syllabus": self.syllabus}
+
+
+class SyllabusDesigner:
+    """ブリーフ + 会話でシラバスを案出し・改訂し、学習者の承認を得る。
+
+    状態は持たず、毎回現在のシラバス（無ければ None）を渡してもらう。
+    confirmed=true は学習者が納得した合図。実際にコースを作るのは UI 側の
+    明示的な操作で、そのとき確定シラバスがコース生成リクエストに添えられる。
+    """
+
+    def __init__(self, llm: StructuredLLM) -> None:
+        self._llm = llm
+
+    def converse(
+        self,
+        brief: Mapping[str, str],
+        history: Sequence[Mapping[str, str]],
+        current: SyllabusOutput | None = None,
+    ) -> SyllabusTurn:
+        blocks = [
+            _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
+            _user_block("会話の終わり際", _transcript_text(history)),
+        ]
+        if current is not None:
+            current_json = json.dumps(current.model_dump(mode="json"), ensure_ascii=False)
+            blocks.append(_user_block("現在のシラバス", current_json))
+        else:
+            blocks.append(_user_block("現在のシラバス", "（まだ無い。最初の案を作って）"))
+        output = self._llm.complete(
+            SyllabusConversationOutput,
+            system=syllabus_chat_system_prompt(),
+            prompt="\n\n".join(blocks),
+            temperature=0.5,
+        )
+        return SyllabusTurn(
+            reply=output.reply.strip(),
+            confirmed=output.confirmed,
+            syllabus=output.syllabus.model_dump(mode="json"),
+        )
 
 
 # ---------------------------------------------------------------------------
