@@ -21,6 +21,7 @@ from curioquest.learn.environments import (
     KernelEnvironments,
     env_segment,
     import_name,
+    pip_spec,
 )
 
 
@@ -42,6 +43,67 @@ def test_import_name_and_segment_normalization() -> None:
     assert import_name("pymc>=5") == "pymc"
     assert import_name("Pillow") == "PIL"
     assert env_segment("Py MC[bartlett]") == "py-mc"
+
+
+def test_pip_spec_normalizes_display_names() -> None:
+    """表示名 (LLM が生成したコースの library など) を pip が受け付ける名前にする。"""
+    assert pip_spec("Microsoft Copilot SDK (Python)") == "microsoft-copilot-sdk"
+    assert pip_spec("scikit-learn>=1.4") == "scikit-learn>=1.4"
+    assert pip_spec("pydantic [email]") == "pydantic[email]"
+    assert pip_spec("Beautiful Soup") == "beautifulsoup4"
+    assert pip_spec("Pillow") == "pillow"
+
+
+def test_pip_spec_rejects_invalid_names() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        pip_spec("   ")
+    with pytest.raises(ValueError):
+        pip_spec("C++ bindings")
+
+
+def test_import_name_and_segment_use_normalized_spec() -> None:
+    assert import_name("Microsoft Copilot SDK (Python)") == "copilot"
+    assert env_segment("Microsoft Copilot SDK (Python)") == "microsoft-copilot-sdk"
+    assert import_name("C++ bindings") == ""
+
+
+def test_installer_passes_normalized_spec_to_uv(tmp_path, monkeypatch) -> None:
+    """uv を呼ぶ時点で spec が正規化済みであること (PEP 508 パースエラー防止)。"""
+    import curioquest.learn.environments as environments_module
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        environments_module.KernelEnvironments, "_run", staticmethod(lambda cmd: calls.append(cmd))
+    )
+    monkeypatch.setattr(environments_module.shutil, "which", lambda name: "/usr/local/bin/uv")
+    envs = KernelEnvironments(root=tmp_path)
+    envs._uv_or_pip_installer(
+        str(tmp_path / "env" / "bin" / "python"), "Microsoft Copilot SDK (Python)"
+    )
+    assert calls[-1] == [
+        "/usr/local/bin/uv",
+        "pip",
+        "install",
+        "--python",
+        str(tmp_path / "env" / "bin" / "python"),
+        "microsoft-copilot-sdk",
+    ]
+
+
+def test_prepare_invalid_name_errors_without_subprocess(tmp_path) -> None:
+    """正規化できない名前は uv/pip を起動せず、分かりやすいエラーになる。"""
+    envs = KernelEnvironments(root=tmp_path)
+    envs.ensure("C++ bindings")
+    for _ in range(200):
+        status = envs.status("C++ bindings")
+        if status["status"] in (STATUS_READY, STATUS_ERROR):
+            break
+        time.sleep(0.02)
+    status = envs.status("C++ bindings")
+    assert status["status"] == STATUS_ERROR
+    assert "インストール可能" in str(status["error"])
 
 
 def test_resolve_prefers_default_interpreter_when_library_present(tmp_path) -> None:

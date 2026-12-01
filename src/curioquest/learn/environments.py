@@ -26,7 +26,29 @@ IMPORT_NAME_OVERRIDES = {
     "pyyaml": "yaml",
     "beautifulsoup4": "bs4",
     "matplotlib": "matplotlib",
+    "microsoft-copilot-sdk": "copilot",
 }
+
+# 表示名そのままでは pip に通らない代表的なライブラリのエイリアス。
+# キーは括弧除去・小文字化・空白正規化後の表示名。
+PACKAGE_ALIASES = {
+    "scikit learn": "scikit-learn",
+    "beautiful soup": "beautifulsoup4",
+    "beautifulsoup": "beautifulsoup4",
+    "opencv": "opencv-python",
+    "opencv python": "opencv-python",
+    "pytorch": "torch",
+    "py torch": "torch",
+}
+
+# インストール可能な pip specifier (PEP 508 のごく一部: 名前 + extras + 版指定)。
+_PIP_SPEC_RE = re.compile(
+    r"[a-z0-9][a-z0-9._-]*"  # 配布名
+    r"(\[[a-z0-9,._ -]+\])?"  # extras
+    r"(\s*(===|==|!=|<=|>=|~=|<|>)\s*[a-z0-9.*+!_-]+)*"  # 版指定
+    r"$",
+    re.IGNORECASE,
+)
 
 ENV_ROOT_ENV = "CURIOQUEST_LEARN_ENV_DIR"
 DEFAULT_ROOT = Path.home() / ".curioquest" / "learn-envs"
@@ -37,15 +59,54 @@ STATUS_READY = "ready"
 STATUS_ERROR = "error"
 
 
+def pip_spec(library: str) -> str:
+    """シラバスのライブラリ名を pip に渡せる specifier へ正規化する。
+
+    LLM が生成したコースの library は "Microsoft Copilot SDK (Python)" のような
+    表示名のことがあり、そのままでは uv/pip のパーサに弾かれる。
+    括弧 parts を落とし、版指定を含まないスペース区切り名は hyphen 連結する。
+    インストールに使えない名前は ValueError。
+    """
+    text = re.sub(r"\s*\([^()]*\)", " ", library or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        raise ValueError(f"'{library}' は Python パッケージ名として認識できませんでした")
+    key = text.lower()
+    if key in PACKAGE_ALIASES:
+        return PACKAGE_ALIASES[key]
+    if not re.search(r"[<>=!~]", text):
+        # 版指定なしは表示名とみなす。括弧 parts は名前に密着させ、残りのスペースを hyphen 連結する
+        name, sep, extras = text.partition("[")
+        name = "-".join(name.lower().split())
+        text = (name + sep + re.sub(r"\s+", "", extras)) if sep else name
+    if not _PIP_SPEC_RE.fullmatch(text):
+        raise ValueError(
+            f"'{library}' はインストール可能なパッケージ名ではありません。"
+            "PyPI の配布名 (例: scikit-learn) を指定してください"
+        )
+    return text
+
+
+def _base_name(spec: str) -> str:
+    """specifier から配布名 (extras / 版指定を除く小文字名) を取り出す。"""
+    return re.split(r"[\[<>=!;]", spec.strip(), maxsplit=1)[0].strip().lower()
+
+
 def import_name(library: str) -> str:
-    """pip specifier から import するモジュール名を推定する。"""
-    base = re.split(r"[\[<>=!;]", library.strip(), maxsplit=1)[0].strip().lower()
-    return IMPORT_NAME_OVERRIDES.get(base, base.replace("-", "_").replace(" ", "_"))
+    """pip specifier から import するモジュール名を推定する。不正名は空文字。"""
+    try:
+        base = _base_name(pip_spec(library))
+    except ValueError:
+        return ""
+    return IMPORT_NAME_OVERRIDES.get(base, base.replace("-", "_"))
 
 
 def env_segment(library: str) -> str:
     """ディレクトリ名に安全な環境名へ正規化する。"""
-    base = re.split(r"[\[<>=!;]", library.strip(), maxsplit=1)[0].strip().lower()
+    try:
+        base = _base_name(pip_spec(library))
+    except ValueError:
+        base = ""
     return re.sub(r"[^a-z0-9._-]+", "-", base).strip("-") or "default"
 
 
@@ -120,7 +181,7 @@ class KernelEnvironments:
                 なければ準備済みの専用 venv を使う。どちらも無ければ None。
         """
         name = env_segment(library)
-        if not name or not import_name(library):
+        if not library.strip():
             return ResolvedEnvironment(executable=self.default_executable, environment="default")
         if self.has_library(self.default_executable, library):
             return ResolvedEnvironment(executable=self.default_executable, environment="default")
@@ -236,15 +297,20 @@ class KernelEnvironments:
                 }
 
     def _uv_or_pip_installer(self, executable: str, library: str) -> None:
-        """uv があればそれ、無ければ venv+pip でライブラリを入れる。"""
+        """uv があればそれ、無ければ venv+pip でライブラリを入れる。
+
+        library は表示名 (例: "Microsoft Copilot SDK (Python)") のことがあるため、
+        uv を呼ぶ前に pip specifier へ正規化する。不正名は実行せず ValueError。
+        """
+        spec = pip_spec(library)
         env_dir = Path(executable).resolve().parent.parent
         uv = shutil.which("uv")
         if uv:
             self._run([uv, "venv", str(env_dir)])
-            self._run([uv, "pip", "install", "--python", executable, library])
+            self._run([uv, "pip", "install", "--python", executable, spec])
         else:
             self._run([sys.executable, "-m", "venv", str(env_dir)])
-            self._run([executable, "-m", "pip", "install", library])
+            self._run([executable, "-m", "pip", "install", spec])
 
     @staticmethod
     def _run(cmd: list[str]) -> None:

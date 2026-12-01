@@ -67,7 +67,9 @@ def advisor_system_prompt() -> str:
         '{"reply": "ユーザーに表示する返信（日本語・1〜4文）",'
         ' "ready": false,'
         ' "brief": {"library": "", "goal": "", "level": ""}}\n'
-        "brief は分かる項目だけ埋める。未確定は空文字。ready=true のときは 3 項目とも必須。"
+        "brief は分かる項目だけ埋める。未確定は空文字。ready=true のときは 3 項目とも必須。\n"
+        "brief.library には実際に pip でインストールできるパッケージ名を使う"
+        "（例: scikit-learn、pygame。「(Python)」のような修飾語は付けない）。"
     )
 
 
