@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -12,18 +15,26 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
-from curioquest.learn.advisor import AdvisorReply, LearningAdvisor
+from curioquest.learn.advisor import AdvisorReply, AdvisorTurn, LearningAdvisor
 from curioquest.learn.coursegen import (
     CourseGenerator,
     LessonCellsOutput,
     SyllabusConversationOutput,
     SyllabusDesigner,
     SyllabusOutput,
+    SyllabusTurn,
 )
 from curioquest.learn.materials import course_from_dict
 from curioquest.llm.base import LLMError
 from curioquest.llm.fake import FakeLLM
-from curioquest.llm.structured import FakeStructuredLLM
+from curioquest.llm.structured import (
+    Completed,
+    FakeStructuredLLM,
+    PydAIStructuredLLM,
+    ReplyDelta,
+    ReplyFragmentExtractor,
+    ThoughtDelta,
+)
 
 BRIEF = {"library": "pandas", "goal": "CSVの集計をしたい", "level": "初めて"}
 HISTORY = [
@@ -281,3 +292,161 @@ def test_course_from_dict_round_trip() -> None:
     original = CourseGenerator(structured).generate(BRIEF, HISTORY, _syllabus_obj())
     restored = course_from_dict(original.to_dict())
     assert restored.to_dict() == original.to_dict()
+
+
+# --- ストリーミング（thinking / reply 差分） ---------------------------------
+
+
+def test_reply_fragment_extractor_decodes_and_stops() -> None:
+    extractor = ReplyFragmentExtractor()
+    emitted = extractor.feed('{"reply":"こんにちは。\\n\\"次\\"はどう？","ready":true}')
+    assert emitted == 'こんにちは。\n"次"はどう？'
+    # 閉じ引用符より以降は reply ではないので出力しない。
+    assert extractor.feed('{"reply":"無視"}') == ""
+
+
+def test_reply_fragment_extractor_handles_split_needle_and_unicode() -> None:
+    extractor = ReplyFragmentExtractor()
+    # needle が chunk に分かれても検出し、サロゲートペアを復元する。
+    assert extractor.feed('{"repl') == ""
+    assert extractor.feed('y":"\\ud83d\\ude04次') == "\ud83d\ude04次"
+    # エスケープ途中での chunk 跨界。
+    assert extractor.feed("\\n") == "\n"
+    assert extractor.feed('"}') == ""
+
+
+def test_pydai_complete_stream_yields_thought_then_reply_then_completed() -> None:
+    def sse(events: list[dict]) -> str:
+        frames = [f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events]
+        return "".join(frames) + "data: [DONE]\n\n"
+
+    body = sse(
+        [
+            {"choices": [{"delta": {"reasoning_content": "まず目標を確認"}}]},
+            {"choices": [{"delta": {"reasoning_content": "しつつ助言を考える"}}]},
+            {"choices": [{"delta": {"content": '{"reply":"集計から'}}]},
+            {"choices": [{"delta": {"content": '始めよう。","ready":false}'}}]},
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/chat/completions")
+        payload = json.loads(request.content)
+        assert payload["stream"] is True
+        return httpx.Response(200, text=body)
+
+    llm = PydAIStructuredLLM(
+        base_url="http://llm.test/v1",
+        model_name="qwen2.5",
+        transport=httpx.MockTransport(handler),
+    )
+    events = list(llm.complete_stream(AdvisorReply, system="s", prompt="p"))
+
+    thoughts = "".join(e.text for e in events if isinstance(e, ThoughtDelta))
+    replies = "".join(e.text for e in events if isinstance(e, ReplyDelta))
+    assert thoughts == "まず目標を確認しつつ助言を考える"
+    assert replies == "集計から始めよう。"
+    assert isinstance(events[-1], Completed)
+    result = events[-1].result
+    assert isinstance(result, AdvisorReply)
+    assert result.reply == "集計から始めよう。"
+    assert result.ready is False
+
+
+def test_pydai_complete_stream_raises_on_http_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="bad")
+
+    llm = PydAIStructuredLLM(
+        base_url="http://llm.test/v1",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(LLMError) as excinfo:
+        list(llm.complete_stream(AdvisorReply, system="s", prompt="p"))
+    assert excinfo.value.status_code == 400
+
+
+def test_pydai_complete_stream_requires_base_url() -> None:
+    with pytest.raises(LLMError, match="base_url"):
+        list(PydAIStructuredLLM().complete_stream(AdvisorReply, system="s", prompt="p"))
+
+
+def test_advisor_converse_stream_ends_with_advisor_turn() -> None:
+    structured = FakeStructuredLLM(
+        [{"reply": "pandasを学ぶコースを作ろうか？", "ready": True, "brief": BRIEF}],
+        stream_chunk_size=8,
+    )
+    events = list(LearningAdvisor(structured).converse_stream(HISTORY))
+    assert any(isinstance(event, ReplyDelta) for event in events)
+    turn = events[-1].result
+    assert isinstance(turn, AdvisorTurn)
+    assert turn.ready is True
+    assert turn.reply == "pandasを学ぶコースを作ろうか？"
+
+
+def test_syllabus_designer_converse_stream_ends_with_syllabus_turn() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn(confirmed=True)], stream_chunk_size=10)
+    events = list(SyllabusDesigner(structured).converse_stream(BRIEF, HISTORY))
+    assert any(isinstance(event, ReplyDelta) for event in events)
+    turn = events[-1].result
+    assert isinstance(turn, SyllabusTurn)
+    assert turn.confirmed is True
+    assert turn.syllabus is not None
+
+
+def _stream_events(response) -> list[dict]:
+    """SSE 本文から data: 行の中身だけを JSON パースして返す。"""
+    frames = []
+    for block in response.text.split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data: "):
+                frames.append(json.loads(line[len("data: ") :]))
+    return frames
+
+
+def test_learning_api_advisor_stream_sse() -> None:
+    structured = FakeStructuredLLM(
+        [{"reply": "pandasを学ぶコースを作ろうか？", "ready": True, "brief": BRIEF}]
+    )
+    client = TestClient(create_app(_database_components(structured)))
+    response = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = _stream_events(response)
+    assert [frame["type"] for frame in frames] == ["delta", "delta", "turn"]
+    assert "".join(frame["text"] for frame in frames if frame["type"] == "delta") == (
+        "pandasを学ぶコースを作ろうか？"
+    )
+    turn = frames[-1]["turn"]
+    assert turn["ready"] is True
+    assert turn["brief"] == BRIEF
+
+
+def test_learning_api_syllabus_stream_sse() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn()])
+    client = TestClient(create_app(_database_components(structured)))
+    response = client.post(
+        "/api/learning/syllabus/stream", json={"brief": BRIEF, "messages": HISTORY}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = _stream_events(response)
+    assert frames[-1]["type"] == "turn"
+    assert frames[-1]["turn"]["confirmed"] is False
+    assert frames[-1]["turn"]["syllabus"] == _syllabus()
+
+
+def test_learning_api_stream_requires_streaming_structured() -> None:
+    # structured 無しは 503。
+    client = TestClient(create_app(_database_components(None)))
+    no_structured = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
+    assert no_structured.status_code == 503
+
+    # complete_stream を持たない structured でも 503。
+    class _NoStreamStructured:
+        def complete(self, output_model, **kwargs):
+            raise LLMError("使われません")
+
+    client = TestClient(create_app(_database_components(_NoStreamStructured())))
+    response = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
+    assert response.status_code == 503
