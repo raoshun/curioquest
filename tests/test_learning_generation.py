@@ -17,8 +17,10 @@ from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
 from curioquest.learn.advisor import AdvisorReply, AdvisorTurn, LearningAdvisor
 from curioquest.learn.coursegen import (
+    LESSON_ATTEMPTS,
     CourseGenerator,
     LessonCellsOutput,
+    LessonValidationError,
     SyllabusConversationOutput,
     SyllabusDesigner,
     SyllabusOutput,
@@ -450,3 +452,60 @@ def test_learning_api_stream_requires_streaming_structured() -> None:
     client = TestClient(create_app(_database_components(_NoStreamStructured())))
     response = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
     assert response.status_code == 503
+
+
+def _failed_validation_feedback_prompt(structured: FakeStructuredLLM) -> str | None:
+    """修復再生成に使われたプロンプトがあれば返す。"""
+    for call in structured.calls:
+        if "前回の実行で出た問題" in call["prompt"]:
+            return call["prompt"]
+    return None
+
+
+def test_generator_validates_every_lesson_before_adopting() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    observed: list[int] = []
+
+    def validator(cells) -> str | None:
+        observed.append(len(cells))
+        return None
+
+    course = CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+    assert observed == [len(_lesson_cells()["cells"])] * 3
+
+
+def test_generator_regenerates_lesson_when_validation_fails() -> None:
+    # 1 レッスン目の 1 回目の実行検証だけ失敗し、修復再生成で通る。
+    structured = FakeStructuredLLM(
+        [_lesson_cells(), _lesson_cells(), _lesson_cells(), _lesson_cells()]
+    )
+    calls = {"count": 0}
+
+    def validator(cells) -> str | None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return "2 番目のコードセルが実行に失敗しました: KeyError: 'price'"
+        return None
+
+    course = CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+    assert calls["count"] == 4  # 3 レッスンの検証 + 1 回目の修復再検証
+    prompt = _failed_validation_feedback_prompt(structured)
+    assert prompt is not None
+    assert "実行検証の結果" in prompt
+    assert "KeyError: 'price'" in prompt
+
+
+def test_generator_gives_up_after_max_attempts() -> None:
+    responses = [_lesson_cells() for _ in range(LESSON_ATTEMPTS)]
+    structured = FakeStructuredLLM(responses)
+    attempts: list[int] = []
+
+    def validator(cells) -> str | None:
+        attempts.append(1)
+        return "2 番目のコードセルが実行に失敗しました: NameError: df"
+
+    with pytest.raises(LessonValidationError, match="エラーが解消できませんでした"):
+        CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(attempts) == LESSON_ATTEMPTS

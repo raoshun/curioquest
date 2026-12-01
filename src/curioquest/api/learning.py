@@ -32,6 +32,8 @@ from curioquest.learn.advisor import LearningAdvisor
 from curioquest.learn.coursegen import (
     CourseGenerator,
     GeneratedCourses,
+    LessonValidationError,
+    LessonValidator,
     SyllabusDesigner,
     SyllabusOutput,
     _Job,
@@ -40,6 +42,7 @@ from curioquest.learn.environments import KernelEnvironments
 from curioquest.learn.kernel import KernelDied
 from curioquest.learn.materials import LearningMaterials
 from curioquest.learn.sessions import LearningSessions
+from curioquest.learn.validator import KernelLessonValidator
 from curioquest.llm.base import LLMError
 from curioquest.llm.structured import Completed, ReplyDelta, StreamEvent, StructuredLLM
 
@@ -95,11 +98,14 @@ def add_learning_routes(
     app: FastAPI,
     components: AppComponents | None = None,
     learn_environments: KernelEnvironments | None = None,
+    lesson_validator: LessonValidator | None = None,
 ) -> None:
     """学習 API とセッション管理をアプリに取り付ける。
 
     components.db がある場合、生成した教材は SQLite に恒久保存され、
     再起動後も `/learning/materials` 一覧から復習できる。
+    lesson_validator を渡すとレッスン生成の実行検証を差し替えられる
+    (既定は KernelLessonValidator で、実際にコードを実行して確認する)。
     """
     sessions = LearningSessions()
     app.state.learning_sessions = sessions
@@ -194,6 +200,9 @@ def add_learning_routes(
         structured = _require_structured(request)
         job = generated_courses.new_job()
         history = [message.model_dump() for message in body.messages]
+        validator = lesson_validator or KernelLessonValidator(
+            body.brief.get("library", ""), environments
+        )
         background_tasks.add_task(
             _generate_course_job,
             structured,
@@ -202,6 +211,7 @@ def add_learning_routes(
             body.brief,
             history,
             body.syllabus,
+            validator,
         )
         return {"jobId": job.id}
 
@@ -376,17 +386,23 @@ def _generate_course_job(
     brief: Mapping[str, str],
     history: list[dict[str, str]],
     syllabus: SyllabusOutput,
+    validator: LessonValidator | None = None,
 ) -> None:
     def update_progress(done: int, total: int, stage: str) -> None:
         courses.update_job(job, done=done, total=total, stage=stage)
 
     try:
-        course = CourseGenerator(structured).generate(brief, history, syllabus, update_progress)
+        course = CourseGenerator(structured, validator).generate(
+            brief, history, syllabus, update_progress
+        )
         course_id = courses.add(course)
         courses.update_job(job, status="done", course_id=course_id, stage="完了")
     except LLMError as exc:
         logger.warning("学習コース生成に失敗 job_id=%s: %s", job.id, exc)
         courses.update_job(job, status="error", error=f"コースを作成できませんでした: {exc}")
+    except LessonValidationError as exc:
+        logger.warning("学習コースの実行検証に失敗 job_id=%s: %s", job.id, exc)
+        courses.update_job(job, status="error", error=str(exc))
     except Exception:
         logger.exception("学習コース生成中に予期しないエラー job_id=%s", job.id)
         courses.update_job(

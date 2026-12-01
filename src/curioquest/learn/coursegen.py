@@ -208,6 +208,32 @@ def _slugify(value: str, fallback: str) -> str:
 
 ProgressCallback = Callable[[int, int, str], None]
 
+# レッスン1つぶん (Cell の list) を実行検証するコールバック。全コードセルを
+# 上から順に実行し、失敗した場合はその説明 (何番目のセルがどう失敗したか) を
+# 返し、全て成功なら None を返す。本体は learn.validator.KernelLessonValidator。
+# 検証器は「環境の準備ができない」などの理由でも失敗説明を返してよい。
+LessonValidator = Callable[[list[Cell]], str | None]
+
+# 生成時に1レッスンにかける試行回数 (初回 + 実行検証エラーの修復)。
+LESSON_ATTEMPTS = 3
+
+
+class LessonValidationError(RuntimeError):
+    """生成されたレッスンのコードが実行検証を通過しなかったことを表す例外。"""
+
+
+def format_validation_feedback(error: str) -> str:
+    """実行検証で出たエラーを、修復ためにプロンプトへ添えるブロックにする。"""
+    return (
+        "<実行検証の結果>\n"
+        "前回生成したレッスンのコードを実際に実行したところ、次のエラーが発生しました。\n"
+        f"{error}\n"
+        "\n"
+        "このエラーが絶対に出ないように修正し、lesson_plans 1 件分を同じ規則で"
+        "全て返してください。エラーが出たセルだけでなく全セルの内容を再掲してください。\n"
+        "</実行検証の結果>"
+    )
+
 
 @dataclass
 class _Job:
@@ -233,10 +259,17 @@ class _Job:
 
 
 class CourseGenerator:
-    """確定済みシラバスをもとにレッスン本体を組み立てる。1 生成につき LLM を N 回呼ぶ。"""
+    """確定済みシラバスをもとにレッスン本体を組み立てる。1 生成につき LLM を N 回呼ぶ。
 
-    def __init__(self, llm: StructuredLLM) -> None:
+    validator を渡すと、各レッスンを採用する前にそのコードセルを実際に上から
+    順へ実行して確認する (「作成されたレッスンが動かない」状態の防止)。
+    エラーが出た場合はその内容を LLM へ返してレッスンを再生成し、
+    LESSON_ATTEMPTS 回の試行でも通らない場合は LessonValidationError を投げる。
+    """
+
+    def __init__(self, llm: StructuredLLM, validator: LessonValidator | None = None) -> None:
         self._llm = llm
+        self._validator = validator
 
     def generate(
         self,
@@ -261,7 +294,7 @@ class CourseGenerator:
             on_progress(0, total, f"シラバス確定（{total} レッスン）")
         lessons: list[Lesson] = []
         for index, plan in enumerate(lesson_plans):
-            cells = self._generate_lesson_cells(
+            cells = self._generate_validated_cells(
                 library=library,
                 brief=brief,
                 history=history,
@@ -269,6 +302,8 @@ class CourseGenerator:
                 course_description=description,
                 lesson_plans=lesson_plans,
                 index=index,
+                total=total,
+                on_progress=on_progress,
             )
             lessons.append(
                 Lesson(id=plan["id"], title=plan["title"], objective=plan["objective"], cells=cells)
@@ -279,6 +314,63 @@ class CourseGenerator:
         return Course(title=title, description=description, library=library_slug, lessons=lessons)
 
     # -- 内部 ---------------------------------------------------------------
+
+    def _generate_validated_cells(
+        self,
+        *,
+        library: str,
+        brief: Mapping[str, str],
+        history: Sequence[Mapping[str, str]],
+        course_title: str,
+        course_description: str,
+        lesson_plans: Sequence[Mapping[str, str]],
+        index: int,
+        total: int,
+        on_progress: ProgressCallback | None,
+    ) -> list[Cell]:
+        """レッスンを生成し、validator があれば実行検証を通るまで修復再生成する。"""
+        plan_title = lesson_plans[index]["title"]
+        validation_feedback = ""
+        last_error: str | None = None
+        for attempt in range(1, LESSON_ATTEMPTS + 1):
+            cells = self._generate_lesson_cells(
+                library=library,
+                brief=brief,
+                history=history,
+                course_title=course_title,
+                course_description=course_description,
+                lesson_plans=lesson_plans,
+                index=index,
+                extra_prompt=validation_feedback,
+            )
+            if self._validator is None:
+                return cells
+            if on_progress:
+                on_progress(
+                    index,
+                    total,
+                    f"{index + 1}/{total}: {plan_title} のコードを実行確認中",
+                )
+            try:
+                error = self._validator(cells)
+            except Exception as exc:  # noqa: BLE001 - 検証器の失敗も修復対象として扱う
+                error = f"実行検証中にエラーが発生しました: {exc}"
+            if error is None:
+                return cells
+            last_error = error
+            logger.warning(
+                "レッスン %d (%s) の実行検証に失敗 (試行 %d/%d): %s",
+                index + 1,
+                plan_title,
+                attempt,
+                LESSON_ATTEMPTS,
+                error,
+            )
+            validation_feedback = format_validation_feedback(error)
+        raise LessonValidationError(
+            f"レッスン「{plan_title}」のコードを {LESSON_ATTEMPTS} 回生成・修正しましたが、"
+            f"エラーが解消できませんでした。最終的なエラー: {last_error}"
+        )
 
     def _generate_lesson_cells(
         self,
@@ -291,20 +383,22 @@ class CourseGenerator:
         lesson_plans: Sequence[Mapping[str, str]],
         index: int,
         attempts: int = 2,
+        extra_prompt: str = "",
     ) -> list[Cell]:
         structure = "\n".join(
             f"{'▶' if i == index else ' '} {i + 1}. {p['title']}: {p['objective']}"
             for i, p in enumerate(lesson_plans)
         )
-        user = "\n\n".join(
-            [
-                _user_block("コース", f"{course_title}\n{course_description}"),
-                _user_block("レッスンの並び（▶ が今回）", structure),
-                _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
-                _user_block("会話の終わり際", _transcript_text(history, max_items=4)),
-                _user_block("手本となるレッスン", _example_lesson()),
-            ]
-        )
+        blocks = [
+            _user_block("コース", f"{course_title}\n{course_description}"),
+            _user_block("レッスンの並び（▶ が今回）", structure),
+            _user_block("うけたブリーフ", json.dumps(dict(brief), ensure_ascii=False)),
+            _user_block("会話の終わり際", _transcript_text(history, max_items=4)),
+            _user_block("手本となるレッスン", _example_lesson()),
+        ]
+        if extra_prompt:
+            blocks.append(_user_block("前回の実行で出た問題", extra_prompt))
+        user = "\n\n".join(blocks)
         last_error: Exception | None = None
         for attempt in range(attempts):
             try:
