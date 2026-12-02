@@ -79,8 +79,7 @@ def settings_from_env() -> Settings:
         tts_cache_enabled=_env_flag(ENV_TTS_CACHE, True),
         tts_cache_dir=os.environ.get(ENV_TTS_CACHE_DIR) or None,
         tts_warmup_enabled=_env_flag(ENV_TTS_WARMUP, True),
-        web_search_provider=os.environ.get(ENV_WEB_SEARCH_PROVIDER, "off").strip().lower()
-        or "off",
+        web_search_provider=os.environ.get(ENV_WEB_SEARCH_PROVIDER, "off").strip().lower() or "off",
         tavily_api_key=os.environ.get(ENV_TAVILY_API_KEY) or os.environ.get("TAVILY_API_KEY"),
         web_search_max_results=int(max_results_raw) if max_results_raw.isdigit() else 5,
     )

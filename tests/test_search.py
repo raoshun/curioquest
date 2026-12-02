@@ -354,9 +354,7 @@ def test_factory_search_provider_selection() -> None:
     assert isinstance(ddg, DuckDuckGoSearch)
     alias = search_from_settings(Settings(web_search_provider="ddgs"))
     assert isinstance(alias, DuckDuckGoSearch)
-    tavily = search_from_settings(
-        Settings(web_search_provider="tavily", tavily_api_key="k")
-    )
+    tavily = search_from_settings(Settings(web_search_provider="tavily", tavily_api_key="k"))
     assert isinstance(tavily, TavilySearch)
     with pytest.raises(SearchError):
         search_from_settings(Settings(web_search_provider="tavily"))
