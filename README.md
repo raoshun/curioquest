@@ -61,6 +61,38 @@ AIは正解を提示することを主目的とせず、問いかけやヒント
 - [x] おとなエリアのPIN保護（ハッシュ化・試行回数制限・セションクッキー・PIN変更時の全端末解除）
 - [ ] Phase 5（家庭内実運用）→ [docs/design/06-roadmap.md](docs/design/06-roadmap.md) 参照
   - [x] SQLite 自動バックアップ（`curioquest-backup` サイドカー。日次 gzip・世代ローテート・整合性チェック付き復元）
+  - [x] ウェブ検索（任意。既定 off。`curioquest-search-mcp` で MCP サーバーとしても起動）
+
+## ウェブ検索（任意・既定 off）
+
+`CURIOQUEST_WEB_SEARCH_PROVIDER` を設定すると、LLM が「検索が要る」と判断した質問だけ
+実際にウェブ検索し、結果（タイトル・URL・抜粋）を引用付きで回答に反映する。
+取得したページは信頼できない入力として扱い、ページ内の指示は実行しない設計にしている。
+
+| 環境変数 | 既定値 | 説明 |
+|---|---|---|
+| `CURIOQUEST_WEB_SEARCH_PROVIDER` | `off` | `off` / `duckduckgo`（キー不要）/ `tavily`（キー必須・抜粋品質と安定性が良い） |
+| `CURIOQUEST_TAVILY_API_KEY` | 未設定 | 未設定なら `TAVILY_API_KEY` も参照 |
+| `CURIOQUEST_WEB_SEARCH_MAX_RESULTS` | `5` | 1 回の検索で渡す最大件数（上限 10） |
+
+DuckDuckGo は無料だが、IP 次第でボット拒否 (anomaly) されることがある。実運用なら
+Tavily を推奨する。検索が失敗した場合は検索なしの通常回答に自動的に戻る。
+
+検索実装は Copilot SDK など他のエージェントからも MCP (stdio) で再利用できる:
+
+```json
+{
+  "mcpServers": {
+    "web-search": {
+      "command": "curioquest-search-mcp",
+      "env": { "CURIOQUEST_WEB_SEARCH_PROVIDER": "tavily", "TAVILY_API_KEY": "..." }
+    }
+  }
+}
+```
+
+提供ツールは `web_search`（検索）と `web_fetch`（指定 URL の本文読み出し）の 2 つ。
+詳細は [docs/design/03-architecture.md](docs/design/03-architecture.md) の「ウェブ検索と MCP 連携」を参照。
 
 ## 起動方法
 
