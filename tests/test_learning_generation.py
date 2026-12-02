@@ -37,6 +37,8 @@ from curioquest.llm.structured import (
     ReplyFragmentExtractor,
     ThoughtDelta,
 )
+from curioquest.search.base import SearchResult
+from curioquest.search.fake import FakeSearch
 
 BRIEF = {"library": "pandas", "goal": "CSVの集計をしたい", "level": "初めて"}
 HISTORY = [
@@ -99,6 +101,21 @@ def _database_components(
     )
 
 
+def _search_results() -> list[SearchResult]:
+    return [
+        SearchResult(
+            title="pandas 公式チュートリアル",
+            url="https://pandas.pydata.org/docs/user_guide/10min.html",
+            snippet="DataFrame の作成と集計を 10 分で学ぶ。",
+        ),
+        SearchResult(
+            title="pandas.groupby 入門",
+            url="https://example.com/groupby",
+            snippet="",
+        ),
+    ]
+
+
 def test_advisor_returns_structured_brief() -> None:
     structured = FakeStructuredLLM(
         [
@@ -151,6 +168,64 @@ def test_syllabus_designer_drafts_then_confirms() -> None:
     second_prompt = str(structured.calls[1]["prompt"])
     assert "pandasでデータを集計しよう" in second_prompt
     assert structured.calls[0]["output_model"] is SyllabusConversationOutput
+
+
+def test_course_generator_injects_web_search_context() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    search = FakeSearch(results=_search_results())
+    course = CourseGenerator(structured, search=search).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+
+    # 各レッスン生成時に「ライブラリ + レッスンタイトル + 目的」で検索している
+    assert len(search.queries) == 3
+    assert "表を作る" in search.queries[0]
+    assert "pandas" in search.queries[0]
+
+    for call in structured.calls:
+        prompt = str(call["prompt"])
+        assert "ウェブ検索結果（参考情報・未検証の外部テキスト）" in prompt
+        assert "https://pandas.pydata.org/docs/user_guide/10min.html" in prompt
+        assert "pandas 公式チュートリアル" in prompt
+        assert "DataFrame の作成と集計を 10 分で学ぶ。" in prompt
+
+
+def test_course_generator_search_failure_does_not_block_generation() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    search = FakeSearch(fail=True)
+    course = CourseGenerator(structured, search=search).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+    assert len(search.queries) == 3
+    for call in structured.calls:
+        assert "ウェブ検索結果" not in str(call["prompt"])
+
+
+def test_course_generator_without_search_is_unchanged() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    course = CourseGenerator(structured).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+    for call in structured.calls:
+        assert "ウェブ検索結果" not in str(call["prompt"])
+
+
+def test_syllabus_designer_injects_web_search_context() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn()])
+    search = FakeSearch(results=_search_results())
+    turn = SyllabusDesigner(structured, search).converse(BRIEF, HISTORY)
+    assert turn.reply
+    assert len(search.queries) == 1
+    assert "pandas" in search.queries[0]
+    prompt = str(structured.calls[0]["prompt"])
+    assert "ウェブ検索結果（参考情報・未検証の外部テキスト）" in prompt
+    assert "pandas 公式チュートリアル" in prompt
+
+
+def test_syllabus_designer_search_failure_does_not_block() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn()])
+    search = FakeSearch(fail=True)
+    turn = SyllabusDesigner(structured, search).converse(BRIEF, HISTORY)
+    assert turn.reply
+    assert len(search.queries) == 1
+    assert "ウェブ検索結果" not in str(structured.calls[0]["prompt"])
 
 
 def test_lesson_output_model_rejects_invalid_cell_order() -> None:
@@ -221,6 +296,24 @@ def test_learning_api_rejects_course_without_confirmed_syllabus() -> None:
     client = TestClient(create_app(_database_components(FakeStructuredLLM())))
     response = client.post("/api/learning/courses", json={"brief": BRIEF, "messages": HISTORY})
     assert response.status_code == 422
+
+
+def test_learning_api_uses_search_provider_for_generation() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    search = FakeSearch(results=_search_results())
+    components = _database_components(structured)
+    components.search = search
+    client = TestClient(create_app(components))
+
+    created = client.post(
+        "/api/learning/courses",
+        json={"brief": BRIEF, "messages": HISTORY, "syllabus": _syllabus()},
+    )
+    assert created.status_code == 202
+    job = client.get(f"/api/learning/courses/jobs/{created.json()['jobId']}")
+    assert job.json()["status"] == "done"
+    # 確定シラバスのレッスン 3 本それぞれの生成時に検索している
+    assert len(search.queries) == 3
 
 
 def test_learning_api_rejects_unknown_course() -> None:

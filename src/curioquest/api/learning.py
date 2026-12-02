@@ -45,6 +45,7 @@ from curioquest.learn.sessions import LearningSessions
 from curioquest.learn.validator import KernelLessonValidator
 from curioquest.llm.base import LLMError
 from curioquest.llm.structured import Completed, ReplyDelta, StreamEvent, StructuredLLM
+from curioquest.search.base import WebSearchProvider
 
 logger = logging.getLogger("curioquest.api.learning")
 
@@ -167,7 +168,10 @@ def add_learning_routes(
         history = [message.model_dump() for message in body.messages]
         try:
             turn = await run_in_threadpool(
-                SyllabusDesigner(structured).converse, body.brief, history, body.syllabus
+                SyllabusDesigner(structured, cq(request).search).converse,
+                body.brief,
+                history,
+                body.syllabus,
             )
         except LLMError as exc:
             logger.warning("シラバス相談の応答に失敗: %s", exc)
@@ -187,7 +191,9 @@ def add_learning_routes(
         """シラバス相談を SSE で 1 ターン。thinking/delta/turn を逐次配信する。"""
         structured = _require_streaming_structured(request)
         history = [message.model_dump() for message in body.messages]
-        events = SyllabusDesigner(structured).converse_stream(body.brief, history, body.syllabus)
+        events = SyllabusDesigner(structured, cq(request).search).converse_stream(
+            body.brief, history, body.syllabus
+        )
         return _structured_stream_response(events, "シラバスの相談ができませんでした")
 
     @app.post(f"{API}/learning/courses", status_code=202)
@@ -212,6 +218,7 @@ def add_learning_routes(
             history,
             body.syllabus,
             validator,
+            cq(request).search,
         )
         return {"jobId": job.id}
 
@@ -387,12 +394,13 @@ def _generate_course_job(
     history: list[dict[str, str]],
     syllabus: SyllabusOutput,
     validator: LessonValidator | None = None,
+    search: WebSearchProvider | None = None,
 ) -> None:
     def update_progress(done: int, total: int, stage: str) -> None:
         courses.update_job(job, done=done, total=total, stage=stage)
 
     try:
-        course = CourseGenerator(structured, validator).generate(
+        course = CourseGenerator(structured, validator, search).generate(
             brief, history, syllabus, update_progress
         )
         course_id = courses.add(course)

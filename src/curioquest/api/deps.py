@@ -21,8 +21,13 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import CANNED_REPLIES, DailyMissionPlanner, DialogueEngine, MissionPlanner
-from curioquest.llm.factory import provider_from_settings, structured_from_settings
+from curioquest.llm.factory import (
+    provider_from_settings,
+    search_from_settings,
+    structured_from_settings,
+)
 from curioquest.llm.structured import StructuredLLM
+from curioquest.search.base import WebSearchProvider
 
 logger = logging.getLogger("curioquest.api.deps")
 
@@ -50,6 +55,7 @@ class AppComponents:
     stt: SpeechToText | None = None
     tts: TextToSpeech | None = None
     structured: StructuredLLM | None = None
+    search: WebSearchProvider | None = None
     db: Database | None = None
 
 
@@ -92,6 +98,7 @@ def build_components(settings: Settings | None = None) -> AppComponents:
         stt=stt,
         tts=tts,
         structured=structured_from_settings(resolved),
+        search=search_from_settings(resolved),
         db=db,
     )
 
