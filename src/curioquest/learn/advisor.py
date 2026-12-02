@@ -14,6 +14,11 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from curioquest.llm.structured import Completed, StreamEvent, StructuredLLM
+from curioquest.search.agent_tools import (
+    SEARCH_SYSTEM_GUIDANCE,
+    create_search_tools,
+)
+from curioquest.search.base import WebSearchProvider
 
 MAX_HISTORY_MESSAGES = 20
 
@@ -49,7 +54,8 @@ class AdvisorReply(BaseModel):
         return self
 
 
-def advisor_system_prompt() -> str:
+def advisor_system_prompt(with_search: bool = False) -> str:
+    guidance = f"\n{SEARCH_SYSTEM_GUIDANCE}\n" if with_search else ""
     return (
         "あなたは Python ライブラリの学習コースを作るカウンセラーです。"
         "日本語でやさしく、くだけた口調で話します。\n\n"
@@ -62,7 +68,9 @@ def advisor_system_prompt() -> str:
         "十分に聞けたら ready を true にし、これ以上質問せず「この内容でシラバスを作りませんか」"
         "と提案する reply を返す。その後さらに会話でシラバスを練り直してコースを作る流れになる。\n"
         "Python 以外の言語や、ライブラリ学習と程遠い要望には、無理にコース化せず正直に答える"
-        "（その場合 ready は false のまま、reply で状況を説明する）。\n\n"
+        "（その場合 ready は false のまま、reply で状況を説明する）。\n"
+        f"{guidance}"
+        "\n"
         "出力は必ず次の形の JSON のみ。説明文を JSON の内外に書かない:\n"
         '{"reply": "ユーザーに表示する返信（日本語・1〜4文）",'
         ' "ready": false,'
@@ -88,20 +96,31 @@ class AdvisorTurn:
 class LearningAdvisor:
     """ヒアリング対話を 1 ターン進める。状態は持たず、毎回履歴を渡してもらう。"""
 
-    def __init__(self, llm: StructuredLLM) -> None:
+    def __init__(
+        self,
+        llm: StructuredLLM,
+        search: WebSearchProvider | None = None,
+    ) -> None:
         self._llm = llm
+        self._search = search
 
     def converse(self, history: Sequence[Mapping[str, str]]) -> AdvisorTurn:
+        tools = self._tools()
         output = self._llm.complete(
             AdvisorReply,
-            system=advisor_system_prompt(),
+            system=advisor_system_prompt(with_search=bool(tools)),
             prompt=self._transcript(history),
             temperature=0.4,
+            tools=tools,
         )
         return self._to_turn(output)
 
     def converse_stream(self, history: Sequence[Mapping[str, str]]) -> Iterator[StreamEvent]:
-        """思考・返信の差分を yield し、最後に Completed(AdvisorTurn) を返す。"""
+        """思考・返信の差分を yield し、最後に Completed(AdvisorTurn) を返す。
+
+        ストリーミング経路の LLM プロトコルは関数ツール未対応のため、検索は
+        非ストリーミングの converse() だけで有効になる。
+        """
         raw = self._llm.complete_stream(  # type: ignore[attr-defined]
             AdvisorReply,
             system=advisor_system_prompt(),
@@ -113,6 +132,10 @@ class LearningAdvisor:
                 yield Completed(self._to_turn(event.result))
             else:
                 yield event
+
+    def _tools(self) -> tuple:
+        """検索プロバイダを渡されたときだけ web_search ツールを有効にする。"""
+        return () if self._search is None else tuple(create_search_tools(self._search))
 
     @staticmethod
     def _transcript(history: Sequence[Mapping[str, str]]) -> str:

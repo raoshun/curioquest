@@ -134,6 +134,39 @@ def test_advisor_returns_structured_brief() -> None:
     assert "初めて" in str(structured.calls[0]["prompt"])
 
 
+def test_advisor_receives_web_search_tool() -> None:
+    structured = FakeStructuredLLM([{"reply": "ちょっと調べてみるね", "ready": False}])
+    search = FakeSearch(results=_search_results())
+    LearningAdvisor(structured, search).converse(HISTORY)
+
+    call = structured.calls[0]
+    assert [tool.name for tool in call["tools"]] == ["web_search"]
+    assert "web_search ツール" in str(call["system"])
+
+    result = call["tools"][0].function("copilot-sdk pip")
+    assert search.queries == ["copilot-sdk pip"]
+    assert "https://pandas.pydata.org/docs/user_guide/10min.html" in result
+    assert "pandas 公式チュートリアル" in result
+    assert "未検証" in result
+
+
+def test_advisor_search_tool_failure_is_text() -> None:
+    structured = FakeStructuredLLM([{"reply": "検索だめだった", "ready": False}])
+    LearningAdvisor(structured, FakeSearch(fail=True)).converse(HISTORY)
+
+    tool = structured.calls[0]["tools"][0]
+    assert "検索に失敗" in tool.function("何か")
+
+
+def test_advisor_without_search_has_no_tools() -> None:
+    structured = FakeStructuredLLM([{"reply": "こんにちは", "ready": False}])
+    LearningAdvisor(structured).converse(HISTORY)
+
+    call = structured.calls[0]
+    assert call["tools"] == []
+    assert "web_search ツール" not in str(call["system"])
+
+
 def test_course_generator_creates_independent_lessons_and_progress() -> None:
     structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
     progress: list[tuple[int, int, str]] = []
@@ -240,6 +273,17 @@ def test_lesson_output_model_rejects_invalid_cell_order() -> None:
                 ]
             }
         )
+
+
+def test_learning_api_advisor_passes_search_tool() -> None:
+    structured = FakeStructuredLLM([{"reply": "調べておくね", "ready": False}])
+    components = _database_components(structured)
+    components.search = FakeSearch(results=_search_results())
+    client = TestClient(create_app(components))
+
+    advice = client.post("/api/learning/advisor", json={"messages": HISTORY})
+    assert advice.status_code == 200
+    assert [tool.name for tool in structured.calls[0]["tools"]] == ["web_search"]
 
 
 def test_learning_api_advises_designs_syllabus_then_generates() -> None:

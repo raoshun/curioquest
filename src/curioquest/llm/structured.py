@@ -11,13 +11,13 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
 import httpx
 from pydantic import BaseModel
-from pydantic_ai import Agent, PromptedOutput
+from pydantic_ai import Agent, PromptedOutput, Tool
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 from pydantic_ai.models import Model, ModelSettings
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -65,8 +65,12 @@ class StructuredLLM(Protocol):
         prompt: str,
         temperature: float = 0.0,
         model: str | None = None,
+        tools: Sequence[Tool] = (),
     ) -> OutputT:
-        """PydanticAI で構造化出力を生成する。"""
+        """PydanticAI で構造化出力を生成する。
+
+        tools にはモデルが自発的に呼べる関数ツールを渡せる（ウェブ検索など）。
+        """
 
 
 class StreamingStructuredLLM(Protocol):
@@ -201,6 +205,7 @@ class PydAIStructuredLLM:
         prompt: str,
         temperature: float = 0.0,
         model: str | None = None,
+        tools: Sequence[Tool] = (),
     ) -> OutputT:
         selected_model = self._model
         if model and isinstance(selected_model, OpenAIChatModel):
@@ -212,6 +217,9 @@ class PydAIStructuredLLM:
             selected_model,
             output_type=PromptedOutput(output_model),
             system_prompt=system,
+            # tools を明示的に渡さないとき tools=None は弾かれるため、
+            # 空のときは引数そのものを省略する。
+            **({"tools": list(tools)} if tools else {}),
             retries=2,
         )
         try:
@@ -358,6 +366,7 @@ class FakeStructuredLLM:
         prompt: str,
         temperature: float = 0.0,
         model: str | None = None,
+        tools: Sequence[Tool] = (),
     ) -> OutputT:
         self.calls.append(
             {
@@ -365,6 +374,7 @@ class FakeStructuredLLM:
                 "system": system,
                 "prompt": prompt,
                 "temperature": temperature,
+                "tools": list(tools),
             }
         )
         if not self._responses:

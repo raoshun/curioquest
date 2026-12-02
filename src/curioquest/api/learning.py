@@ -153,7 +153,9 @@ def add_learning_routes(
         structured = _require_structured(request)
         history = [message.model_dump() for message in body.messages]
         try:
-            turn = await run_in_threadpool(LearningAdvisor(structured).converse, history)
+            turn = await run_in_threadpool(
+                LearningAdvisor(structured, cq(request).search).converse, history
+            )
         except LLMError as exc:
             logger.warning("学習アドバイザーの応答に失敗: %s", exc)
             raise HTTPException(
