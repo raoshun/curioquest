@@ -71,12 +71,13 @@ AIは正解を提示することを主目的とせず、問いかけやヒント
 
 | 環境変数 | 既定値 | 説明 |
 |---|---|---|
-| `CURIOQUEST_WEB_SEARCH_PROVIDER` | `off` | `off` / `duckduckgo`（キー不要）/ `tavily`（キー必須・抜粋品質と安定性が良い） |
+| `CURIOQUEST_WEB_SEARCH_PROVIDER` | `off` | `off` / `duckduckgo`（`ddgs` でも可。キー不要）/ `tavily`（キー必須・抜粋品質と安定性が良い） |
 | `CURIOQUEST_TAVILY_API_KEY` | 未設定 | 未設定なら `TAVILY_API_KEY` も参照 |
 | `CURIOQUEST_WEB_SEARCH_MAX_RESULTS` | `5` | 1 回の検索で渡す最大件数（上限 10） |
 
-DuckDuckGo は無料だが、IP 次第でボット拒否 (anomaly) されることがある。実運用なら
-Tavily を推奨する。検索が失敗した場合は検索なしの通常回答に自動的に戻る。
+DuckDuckGo 検索は `ddgs` パッケージ経由で、HTML 直接スクレイピングの代わりに
+複数バックエンドの自動選択とリトライを行う。IP 次第でブロックされることはあるため、
+実運用なら Tavily を推奨する。検索が失敗した場合は検索なしの通常回答に自動的に戻る。
 
 検索実装は Copilot SDK など他のエージェントからも MCP (stdio) で再利用できる:
 

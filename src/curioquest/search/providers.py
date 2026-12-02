@@ -1,16 +1,18 @@
-"""DuckDuckGo と Tavily の検索、および URL 本文取得の実装。
+"""ddgs と Tavily の検索、および URL 本文取得の実装。
 
-DuckDuckGo は API キー不要なので自宅 LAN 構成の既定値にする。
+ddgs は API キー不要なので自宅 LAN 構成の既定値にする。
+以前は html.duckduckgo.com を直接スクレイピングしていたが、ボット拒否に弱かったため
+複数バックエンドを自動選択・リトライする ddgs パッケージへ切り替えた。
 Tavily は AI エージェント向けの抜粋を返すため TAVILY_API_KEY を設定したときの優先候補にする。
 """
 
 from __future__ import annotations
 
-import re
-import urllib.parse
-from html import unescape
+from typing import Any
 
 import httpx
+from ddgs import DDGS
+from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 
 from curioquest.search.base import (
     DEFAULT_MAX_RESULTS,
@@ -23,104 +25,74 @@ from curioquest.search.base import (
 )
 from curioquest.search.html import DEFAULT_MAX_CHARS, html_to_text
 
-_DDG_HTML_ENDPOINT = "https://html.duckduckgo.com/html/"
 _TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search"
-
-_RESULT_ANCHOR = re.compile(
-    r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="(?P<href>[^"]+)"[^>]*>(?P<title>.*?)</a>',
-    re.DOTALL,
-)
-_RESULT_SNIPPET = re.compile(
-    r'<(?:a|div)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(?P<snippet>.*?)</(?:a|div)>',
-    re.DOTALL,
-)
 
 
 class DuckDuckGoSearch:
-    """API キー不要の DuckDuckGo HTML 検索。"""
+    """API キー不要の DuckDuckGo 検索 (ddgs パッケージ経由)。"""
 
     def __init__(
         self,
         *,
         region: str = "jp-jp",
+        backend: str = "auto",
         timeout: float = SEARCH_TIMEOUT_SECONDS,
-        client: httpx.Client | None = None,
+        client: DDGS | None = None,
     ) -> None:
         self._region = region
-        self._client = client or httpx.Client(
-            timeout=timeout,
-            headers={"User-Agent": USER_AGENT, "Content-Type": "application/x-www-form-urlencoded"},
-        )
+        self._backend = backend
+        self._timeout = timeout
+        self._client = client or DDGS(timeout=timeout)
 
     def search(self, query: str, *, max_results: int = DEFAULT_MAX_RESULTS) -> list[SearchResult]:
-        payload = {"q": query, "kl": self._region}
         try:
-            response = self._client.post(_DDG_HTML_ENDPOINT, data=payload)
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise SearchError(
-                f"DuckDuckGo がエラーを返しました: {exc.response.status_code}"
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise SearchError(f"DuckDuckGo に接続できません: {exc}") from exc
-        if _is_ddg_anomaly(response):
-            raise SearchError(
-                "DuckDuckGo にボット拒否 (anomaly) されました。時間をおくか、"
-                "CURIOQUEST_WEB_SEARCH_PROVIDER=tavily と TAVILY_API_KEY を設定してください。"
+            raw = self._client.text(
+                query,
+                region=self._region,
+                max_results=max_results,
+                backend=self._backend,
+                timeout=self._timeout,
             )
-        results = parse_duckduckgo_html(response.text, max_results=max_results)
-        if not results:
-            raise SearchError("DuckDuckGo の応答から検索結果を解析できませんでした")
-        return results
+        except RatelimitException as exc:
+            raise SearchError(f"DuckDuckGo の利用制限に達しました: {exc}") from exc
+        except TimeoutException as exc:
+            raise SearchError(f"DuckDuckGo の検索がタイムアウトしました: {exc}") from exc
+        except DDGSException as exc:
+            if _is_no_results(exc):
+                return []
+            raise SearchError(
+                f"DuckDuckGo 検索に失敗しました: {exc} "
+                "(時間をおくか、CURIOQUEST_WEB_SEARCH_PROVIDER=tavily を検討してください)"
+            ) from exc
+        return _map_ddgs_results(raw, max_results=max_results)
 
 
-def _is_ddg_anomaly(response: httpx.Response) -> bool:
-    """DuckDuckGo のボット対策ページ (202 anomaly) かどうかを判定する。"""
-    if response.status_code == 202:
-        return True
-    head = response.text[:2000].lower()
-    return "anomaly" in head and "result__a" not in response.text
+def _is_no_results(exc: Exception) -> bool:
+    """ddgs が「結果なし」で投げる例外かどうかを判定する。"""
+    return "no results found" in str(exc).lower()
 
 
-def parse_duckduckgo_html(
-    html: str, *, max_results: int = DEFAULT_MAX_RESULTS
+def _map_ddgs_results(
+    raw: list[dict[str, Any]], *, max_results: int = DEFAULT_MAX_RESULTS
 ) -> list[SearchResult]:
-    """DuckDuckGo HTML 検索の応答本文から結果一覧を抽出する。"""
-    anchors = list(_RESULT_ANCHOR.finditer(html))
-    snippets = [_strip_tag_tags(m.group("snippet")) for m in _RESULT_SNIPPET.finditer(html)]
+    """ddgs の結果 dict (title/href/body) の一覧を SearchResult へ変換する。"""
     results: list[SearchResult] = []
-    for index, match in enumerate(anchors):
-        url = _clean_ddg_url(unescape(match.group("href")))
-        title = _strip_tag_tags(match.group("title"))
-        if not url or not title:
+    for item in raw:
+        if not isinstance(item, dict):
             continue
-        snippet = snippets[index] if index < len(snippets) else ""
-        results.append(SearchResult(title=title, url=url, snippet=snippet))
+        url = str(item.get("href") or "")
+        title = str(item.get("title") or "")
+        if not url or not title or _is_sponsored(url):
+            continue
+        results.append(SearchResult(title=title, url=url, snippet=str(item.get("body") or "")))
         if len(results) >= max_results:
             break
     return results
 
 
-def _clean_ddg_url(href: str) -> str:
-    """KL redirect 形式 (//duckduckgo.com/l/?uddg=...) を実 URL に戻す。"""
-    if href.startswith("//"):
-        href = "https:" + href
-    parsed = urllib.parse.urlsplit(href)
-    if parsed.netloc.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
-        target = urllib.parse.parse_qs(parsed.query).get("uddg")
-        if target:
-            return unescape(target[0])
-        return ""
-    if not parsed.scheme.startswith("http"):
-        return ""
-    return href
-
-
-def _strip_tag_tags(fragment: str) -> str:
-    """結果フラグメントの <b> 等の装飾タグと空白を正規化する。"""
-    text = re.sub(r"<[^>]+>", "", fragment)
-    text = unescape(text)
-    return re.sub(r"\s+", " ", text).strip()
+def _is_sponsored(url: str) -> bool:
+    """検索連動広告のリンクリダイレクト (例: Bing ads) を除外する。"""
+    return "/aclick" in url or "googleadservices" in url or "googleads.g" in url
 
 
 class TavilySearch:

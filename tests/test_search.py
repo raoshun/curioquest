@@ -6,6 +6,7 @@ import json
 
 import httpx
 import pytest
+from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 
 from curioquest.config import Settings
 from curioquest.llm.base import ChatMessage
@@ -19,48 +20,28 @@ from curioquest.search.providers import (
     DuckDuckGoSearch,
     HttpFetcher,
     TavilySearch,
-    parse_duckduckgo_html,
 )
 from curioquest.search.wrapper import WebSearchingLLM, build_search_context, parse_decision
 
-DDG_HTML = """
-<div class="result">
-  <a rel="nofollow" class="result__a"
-     href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fcats&amp;rut=abc">
-    ネコの <b>すばらしい</b> 世界
-  </a>
-  <a class="result__snippet" href="//x">ネコは哺乳類で、<b>ペット</b>として人気です。</a>
-</div>
-<div class="result">
-  <a class="result__a" href="https://example.org/dogs">イヌについて</a>
-  <div class="result__snippet">イヌも大切な伴侶動物です。</div>
-</div>
-"""
+# --- ddgs スタブ ---------------------------------------------------------------
 
 
-# --- パーサと HTML テキスト化 -------------------------------------------------
+class FakeDDGS:
+    """ddgs.DDGS の代わり。text() の戻り値と例外を差し替えられる。"""
+
+    def __init__(self, results=None, raises=None) -> None:
+        self._results = results or []
+        self._raises = raises
+        self.calls: list[tuple[str, dict]] = []
+
+    def text(self, query, **kwargs):
+        self.calls.append((query, kwargs))
+        if self._raises is not None:
+            raise self._raises
+        return self._results
 
 
-def test_parse_duckduckgo_html_extracts_redirect_url_and_snippet() -> None:
-    results = parse_duckduckgo_html(DDG_HTML)
-    assert len(results) == 2
-    assert results[0].url == "https://example.com/cats"
-    assert results[0].title == "ネコの すばらしい 世界"
-    assert "ペット" in results[0].snippet
-    assert results[1].url == "https://example.org/dogs"
-    assert results[1].snippet == "イヌも大切な伴侶動物です。"
-
-
-def test_parse_duckduckgo_html_respects_max_results() -> None:
-    assert len(parse_duckduckgo_html(DDG_HTML, max_results=1)) == 1
-
-
-def test_parse_duckduckgo_html_rejects_non_http_link() -> None:
-    html = (
-        '<a class="result__a" href="javascript:alert(1)">x</a>'
-        '<div class="result__snippet">s</div>'
-    )
-    assert parse_duckduckgo_html(html) == []
+# --- HTML テキスト化 -----------------------------------------------------------
 
 
 def test_html_to_text_strips_script_and_collapses_whitespace() -> None:
@@ -82,44 +63,60 @@ def test_html_to_text_truncates_with_marker() -> None:
 # --- 検索プロバイダ -----------------------------------------------------------
 
 
-def test_duckduckgo_search_posts_query() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, text=DDG_HTML)
-
-    search = DuckDuckGoSearch(client=httpx.Client(transport=httpx.MockTransport(handler)))
+def test_ddgs_search_maps_results_and_options() -> None:
+    client = FakeDDGS(
+        results=[
+            {
+                "title": "ネコの すばらしい 世界",
+                "href": "https://example.com/cats",
+                "body": "哺乳類",
+            },
+            {"title": "イヌについて", "href": "https://example.org/dogs", "body": "伴侶動物"},
+        ]
+    )
+    search = DuckDuckGoSearch(client=client)
     results = search.search("ネコ 生態", max_results=2)
-    assert len(results) == 2
-    assert b"q=" in seen[0].content
+    assert [r.url for r in results] == ["https://example.com/cats", "https://example.org/dogs"]
+    assert results[0].title == "ネコの すばらしい 世界"
+    assert results[0].snippet == "哺乳類"
+    query, kwargs = client.calls[0]
+    assert query == "ネコ 生態"
+    assert kwargs["region"] == "jp-jp"
+    assert kwargs["max_results"] == 2
+    assert kwargs["backend"] == "auto"
 
 
-def test_duckduckgo_search_raises_on_connection_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down")
+def test_ddgs_search_skips_sponsored_and_incomplete_rows() -> None:
+    client = FakeDDGS(
+        results=[
+            {
+                "title": "広告",
+                "href": "https://www.bing.com/aclick?ld=abc",
+                "body": "スポンサー",
+            },
+            {"title": "", "href": "https://example.com/x", "body": "タイトルなし"},
+            {"title": "本体", "href": "https://example.com/ok", "body": "", "published": None},
+        ]
+    )
+    search = DuckDuckGoSearch(client=client)
+    results = search.search("ネコ")
+    assert [r.url for r in results] == ["https://example.com/ok"]
 
-    search = DuckDuckGoSearch(client=httpx.Client(transport=httpx.MockTransport(handler)))
-    with pytest.raises(SearchError):
-        search.search("x")
+
+def test_ddgs_search_no_results_returns_empty() -> None:
+    client = FakeDDGS(raises=DDGSException("No results found."))
+    assert DuckDuckGoSearch(client=client).search("存在しない語") == []
 
 
-def test_duckduckgo_search_raises_when_no_results_parsed() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text="<html>no results here</html>")
-
-    search = DuckDuckGoSearch(client=httpx.Client(transport=httpx.MockTransport(handler)))
-    with pytest.raises(SearchError):
-        search.search("x")
-
-
-def test_duckduckgo_search_detects_anomaly_block() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(202, text="<html>If this is an anomaly... </html>")
-
-    search = DuckDuckGoSearch(client=httpx.Client(transport=httpx.MockTransport(handler)))
-    with pytest.raises(SearchError, match="ボット拒否"):
-        search.search("x")
+def test_ddgs_search_wraps_errors() -> None:
+    for exc, pattern in [
+        (RatelimitException("429"), "利用制限"),
+        (TimeoutException("timed out"), "タイムアウト"),
+        (DDGSException("connection boom"), "検索に失敗"),
+    ]:
+        search = DuckDuckGoSearch(client=FakeDDGS(raises=exc))
+        with pytest.raises(SearchError, match=pattern):
+            search.search("x")
 
 
 def test_tavily_search_maps_results() -> None:
@@ -355,6 +352,8 @@ def test_factory_wraps_llm_when_search_enabled() -> None:
 def test_factory_search_provider_selection() -> None:
     ddg = search_from_settings(Settings(web_search_provider="duckduckgo"))
     assert isinstance(ddg, DuckDuckGoSearch)
+    alias = search_from_settings(Settings(web_search_provider="ddgs"))
+    assert isinstance(alias, DuckDuckGoSearch)
     tavily = search_from_settings(
         Settings(web_search_provider="tavily", tavily_api_key="k")
     )

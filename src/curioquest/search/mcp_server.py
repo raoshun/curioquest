@@ -204,7 +204,9 @@ def build_server_from_env() -> SearchServer:
 
 def main(argv: list[str] | None = None, streams: tuple[TextIO, TextIO] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="curioquest-search-mcp", description="Web Search MCP")
-    parser.add_argument("--provider", default=None, help="検索プロバイダ上書き (duckduckgo|tavily)")
+    parser.add_argument(
+        "--provider", default=None, help="検索プロバイダ上書き (duckduckgo|ddgs|tavily)"
+    )
     args = parser.parse_args(argv)
     if args.provider:
         import os

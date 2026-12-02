@@ -57,7 +57,7 @@ class Settings:
     tts_cache_dir: str | None = None
     # 起動時に定型応答を裏でプリ合成する (08-voice-cache 13-1)。キャッシュ有効時のみ意味がある
     tts_warmup_enabled: bool = True
-    # ウェブ検索 (off|duckduckgo|tavily)。off の間は LLM への外部情報注入も MCP も無効
+    # ウェブ検索 (off|duckduckgo|ddgs|tavily)。off の間は LLM への外部情報注入も MCP も無効
     web_search_provider: str = "off"
     tavily_api_key: str | None = None
     web_search_max_results: int = 5

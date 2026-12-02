@@ -17,6 +17,7 @@ from curioquest.search.wrapper import WebSearchingLLM
 FAKE_SCHEME = "fake://"
 WEB_SEARCH_OFF = "off"
 WEB_SEARCH_DUCKDUCKGO = "duckduckgo"
+WEB_SEARCH_DDGS = "ddgs"  # duckduckgo と同じ (ddgs パッケージ経由)
 WEB_SEARCH_TAVILY = "tavily"
 
 
@@ -55,10 +56,11 @@ def search_from_settings(settings: Settings) -> WebSearchProvider | None:
                 "tavily を選ぶには TAVILY_API_KEY (または CURIOQUEST_TAVILY_API_KEY) が必要です"
             )
         return TavilySearch(api_key=settings.tavily_api_key)
-    if name == WEB_SEARCH_DUCKDUCKGO:
+    if name in (WEB_SEARCH_DUCKDUCKGO, WEB_SEARCH_DDGS):
         return DuckDuckGoSearch()
     raise SearchError(
-        f"不明な web_search_provider です: {settings.web_search_provider} (off|duckduckgo|tavily)"
+        f"不明な web_search_provider です: {settings.web_search_provider} "
+        "(off|duckduckgo|ddgs|tavily)"
     )
 
 
