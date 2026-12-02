@@ -137,7 +137,10 @@ MVPで必要な主要テーブルを定義する。
 | GET | /api/children/{id}/memories | Memory取得 |
 | GET | /api/parent/dashboard | 保護者ダッシュボード |
 | POST | /api/learning/advisor | 学習相談の応答 |
-| POST | /api/learning/courses | 動的コース作成ジョブの開始 |
+| POST | /api/learning/advisor/stream | 学習相談の応答 (SSE ストリーミング: thinking/delta/turn) |
+| POST | /api/learning/syllabus | シラバス相談（会話で案出し・改訂、確定してからコース生成） |
+| POST | /api/learning/syllabus/stream | シラバス相談 (SSE ストリーミング: thinking/delta/turn) |
+| POST | /api/learning/courses | 確定シラバスからのレッスン生成ジョブ開始 |
 | GET | /api/learning/materials | 保存済み教材の一覧（内蔵コースが先頭） |
 | GET | /api/learning/courses/jobs/{job_id} | 作成進捗の取得 |
 | GET | /api/learning/courses/{course_id} | 作成済みコースの取得 |
@@ -170,3 +173,21 @@ MVPで必要な主要テーブルを定義する。
 イベントは 1 行ずつ JSON の data 行として届くため、受信側は届いた順に
 そのまま処理でき、音声の遅延がテキスト表示を止めることはない。通信が
 途中で切れた場合は、これまで届いた差分をそのまま残す。
+
+### 学習チャットの構造化ストリーミング
+
+Pythonライブラリ学習の相談 (`/api/learning/advisor/stream` と
+`/api/learning/syllabus/stream`) も SSE で配信する。LLM には JSON 応答の
+途中まで届いた段階で `"reply"` の文字列値だけを抜き出す抽出器を通し、
+思考 (`reasoning_content`) とともに以下のイベントで流す。
+
+| 種類 | ペイロード | 意味 |
+|---|---|---|
+| thinking | text | LLM の思考内容の差分 (表示は任意) |
+| delta | text | reply テキストの追記差分 |
+| turn | ターン結果 | 検証済みの確定結果 (非ストリーミング版と同じ JSON) |
+| error | detail, status | ターン処理の失敗 |
+
+JSON 全体の検証はストリーム終了後にまとめて行い、壊れていた場合は
+非ストリーミングの応答作成で作り直してから turn を送るため、表示中の
+差分が誤った最終結果になることはない。

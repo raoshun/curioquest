@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -12,12 +15,28 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
-from curioquest.learn.advisor import AdvisorReply, LearningAdvisor
-from curioquest.learn.coursegen import CourseGenerator, LessonCellsOutput, SyllabusOutput
+from curioquest.learn.advisor import AdvisorReply, AdvisorTurn, LearningAdvisor
+from curioquest.learn.coursegen import (
+    LESSON_ATTEMPTS,
+    CourseGenerator,
+    LessonCellsOutput,
+    LessonValidationError,
+    SyllabusConversationOutput,
+    SyllabusDesigner,
+    SyllabusOutput,
+    SyllabusTurn,
+)
 from curioquest.learn.materials import course_from_dict
 from curioquest.llm.base import LLMError
 from curioquest.llm.fake import FakeLLM
-from curioquest.llm.structured import FakeStructuredLLM
+from curioquest.llm.structured import (
+    Completed,
+    FakeStructuredLLM,
+    PydAIStructuredLLM,
+    ReplyDelta,
+    ReplyFragmentExtractor,
+    ThoughtDelta,
+)
 
 BRIEF = {"library": "pandas", "goal": "CSVの集計をしたい", "level": "初めて"}
 HISTORY = [
@@ -36,6 +55,18 @@ def _syllabus() -> dict:
             {"id": "select", "title": "データを選ぶ", "objective": "列を選択する"},
             {"id": "summary", "title": "集計する", "objective": "値を集計する"},
         ],
+    }
+
+
+def _syllabus_obj() -> SyllabusOutput:
+    return SyllabusOutput.model_validate(_syllabus())
+
+
+def _syllabus_turn(confirmed: bool = False) -> dict:
+    return {
+        "reply": "こんな感じはどうかな？ 変えたいところはある？",
+        "confirmed": confirmed,
+        "syllabus": _syllabus(),
     }
 
 
@@ -87,18 +118,39 @@ def test_advisor_returns_structured_brief() -> None:
 
 
 def test_course_generator_creates_independent_lessons_and_progress() -> None:
-    structured = FakeStructuredLLM([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
     progress: list[tuple[int, int, str]] = []
     course = CourseGenerator(structured).generate(
-        BRIEF, HISTORY, lambda *args: progress.append(args)
+        BRIEF, HISTORY, _syllabus_obj(), lambda *args: progress.append(args)
     )
     assert course.title == "pandasでデータを集計しよう"
     assert len(course.lessons) == 3
     assert all(any(cell.kind == "code" for cell in lesson.cells) for lesson in course.lessons)
     assert progress[0][:2] == (0, 3)
+    assert "シラバス確定" in progress[0][2]
     assert progress[-1][:2] == (3, 3)
-    assert structured.calls[0]["output_model"] is SyllabusOutput
-    assert all(call["output_model"] is LessonCellsOutput for call in structured.calls[1:])
+    assert all(call["output_model"] is LessonCellsOutput for call in structured.calls)
+
+
+def test_syllabus_designer_drafts_then_confirms() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn(), _syllabus_turn(confirmed=True)])
+    designer = SyllabusDesigner(structured)
+
+    draft = designer.converse(BRIEF, HISTORY)
+    assert draft.confirmed is False
+    assert draft.syllabus["title"] == "pandasでデータを集計しよう"
+    first_prompt = str(structured.calls[0]["prompt"])
+    assert "現在のシラバス" in first_prompt
+    assert "まだ無い" in first_prompt
+
+    # 現在のシラバスを渡すと、その JSON がプロンプトに含まれ、改訂を受けられる。
+    confirmed = designer.converse(
+        BRIEF, HISTORY + [{"role": "user", "content": "これでお願い"}], _syllabus_obj()
+    )
+    assert confirmed.confirmed is True
+    second_prompt = str(structured.calls[1]["prompt"])
+    assert "pandasでデータを集計しよう" in second_prompt
+    assert structured.calls[0]["output_model"] is SyllabusConversationOutput
 
 
 def test_lesson_output_model_rejects_invalid_cell_order() -> None:
@@ -115,11 +167,12 @@ def test_lesson_output_model_rejects_invalid_cell_order() -> None:
         )
 
 
-def test_learning_api_advises_generates_and_returns_course() -> None:
+def test_learning_api_advises_designs_syllabus_then_generates() -> None:
     structured = FakeStructuredLLM(
         [
             {"reply": "pandasを学ぶコースを作ろうか？", "ready": True, "brief": BRIEF},
-            _syllabus(),
+            _syllabus_turn(),
+            _syllabus_turn(confirmed=True),
             _lesson_cells(),
             _lesson_cells(),
             _lesson_cells(),
@@ -131,9 +184,26 @@ def test_learning_api_advises_generates_and_returns_course() -> None:
     assert advice.status_code == 200
     assert advice.json()["ready"] is True
 
+    # シラバス相談は会話を行き来しながら最新版を受け取る。
+    draft = client.post("/api/learning/syllabus", json={"brief": BRIEF, "messages": HISTORY})
+    assert draft.status_code == 200
+    assert draft.json()["confirmed"] is False
+    assert draft.json()["syllabus"] == _syllabus()
+
+    confirmed = client.post(
+        "/api/learning/syllabus",
+        json={
+            "brief": BRIEF,
+            "messages": HISTORY + [{"role": "user", "content": "これでお願い"}],
+            "syllabus": draft.json()["syllabus"],
+        },
+    )
+    assert confirmed.status_code == 200
+    assert confirmed.json()["confirmed"] is True
+
     created = client.post(
         "/api/learning/courses",
-        json={"brief": BRIEF, "messages": HISTORY},
+        json={"brief": BRIEF, "messages": HISTORY, "syllabus": _syllabus()},
     )
     assert created.status_code == 202
     job_id = created.json()["jobId"]
@@ -145,6 +215,12 @@ def test_learning_api_advises_generates_and_returns_course() -> None:
     course = client.get(f"/api/learning/courses/{job.json()['courseId']}")
     assert course.status_code == 200
     assert len(course.json()["lessons"]) == 3
+
+
+def test_learning_api_rejects_course_without_confirmed_syllabus() -> None:
+    client = TestClient(create_app(_database_components(FakeStructuredLLM())))
+    response = client.post("/api/learning/courses", json={"brief": BRIEF, "messages": HISTORY})
+    assert response.status_code == 422
 
 
 def test_learning_api_rejects_unknown_course() -> None:
@@ -166,8 +242,8 @@ def test_course_generator_retries_failed_lesson() -> None:
                 raise LLMError("構造化 LLM の応答を取得できません: Request timed out.")
             return super().complete(output_model, **kwargs)
 
-    structured = _FlakyStructured([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
-    course = CourseGenerator(structured).generate(BRIEF, HISTORY)
+    structured = _FlakyStructured([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    course = CourseGenerator(structured).generate(BRIEF, HISTORY, _syllabus_obj())
     assert len(course.lessons) == 3
 
 
@@ -182,9 +258,12 @@ def test_materials_list_leads_with_builtin_course() -> None:
 
 def test_generated_material_persists_across_restarts(tmp_path) -> None:
     db_file = str(tmp_path / "materials.db")
-    structured = FakeStructuredLLM([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
     client = TestClient(create_app(_database_components(structured, Database(db_file))))
-    created = client.post("/api/learning/courses", json={"brief": BRIEF, "messages": HISTORY})
+    created = client.post(
+        "/api/learning/courses",
+        json={"brief": BRIEF, "messages": HISTORY, "syllabus": _syllabus()},
+    )
     job = client.get(f"/api/learning/courses/jobs/{created.json()['jobId']}").json()
     assert job["status"] == "done"
     course_id = job["courseId"]
@@ -211,7 +290,222 @@ def test_generated_material_persists_across_restarts(tmp_path) -> None:
 
 
 def test_course_from_dict_round_trip() -> None:
-    structured = FakeStructuredLLM([_syllabus(), _lesson_cells(), _lesson_cells(), _lesson_cells()])
-    original = CourseGenerator(structured).generate(BRIEF, HISTORY)
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    original = CourseGenerator(structured).generate(BRIEF, HISTORY, _syllabus_obj())
     restored = course_from_dict(original.to_dict())
     assert restored.to_dict() == original.to_dict()
+
+
+# --- ストリーミング（thinking / reply 差分） ---------------------------------
+
+
+def test_reply_fragment_extractor_decodes_and_stops() -> None:
+    extractor = ReplyFragmentExtractor()
+    emitted = extractor.feed('{"reply":"こんにちは。\\n\\"次\\"はどう？","ready":true}')
+    assert emitted == 'こんにちは。\n"次"はどう？'
+    # 閉じ引用符より以降は reply ではないので出力しない。
+    assert extractor.feed('{"reply":"無視"}') == ""
+
+
+def test_reply_fragment_extractor_handles_split_needle_and_unicode() -> None:
+    extractor = ReplyFragmentExtractor()
+    # needle が chunk に分かれても検出し、サロゲートペアを復元する。
+    assert extractor.feed('{"repl') == ""
+    assert extractor.feed('y":"\\ud83d\\ude04次') == "\ud83d\ude04次"
+    # エスケープ途中での chunk 跨界。
+    assert extractor.feed("\\n") == "\n"
+    assert extractor.feed('"}') == ""
+
+
+def test_pydai_complete_stream_yields_thought_then_reply_then_completed() -> None:
+    def sse(events: list[dict]) -> str:
+        frames = [f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events]
+        return "".join(frames) + "data: [DONE]\n\n"
+
+    body = sse(
+        [
+            {"choices": [{"delta": {"reasoning_content": "まず目標を確認"}}]},
+            {"choices": [{"delta": {"reasoning_content": "しつつ助言を考える"}}]},
+            {"choices": [{"delta": {"content": '{"reply":"集計から'}}]},
+            {"choices": [{"delta": {"content": '始めよう。","ready":false}'}}]},
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/chat/completions")
+        payload = json.loads(request.content)
+        assert payload["stream"] is True
+        return httpx.Response(200, text=body)
+
+    llm = PydAIStructuredLLM(
+        base_url="http://llm.test/v1",
+        model_name="qwen2.5",
+        transport=httpx.MockTransport(handler),
+    )
+    events = list(llm.complete_stream(AdvisorReply, system="s", prompt="p"))
+
+    thoughts = "".join(e.text for e in events if isinstance(e, ThoughtDelta))
+    replies = "".join(e.text for e in events if isinstance(e, ReplyDelta))
+    assert thoughts == "まず目標を確認しつつ助言を考える"
+    assert replies == "集計から始めよう。"
+    assert isinstance(events[-1], Completed)
+    result = events[-1].result
+    assert isinstance(result, AdvisorReply)
+    assert result.reply == "集計から始めよう。"
+    assert result.ready is False
+
+
+def test_pydai_complete_stream_raises_on_http_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="bad")
+
+    llm = PydAIStructuredLLM(
+        base_url="http://llm.test/v1",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(LLMError) as excinfo:
+        list(llm.complete_stream(AdvisorReply, system="s", prompt="p"))
+    assert excinfo.value.status_code == 400
+
+
+def test_pydai_complete_stream_requires_base_url() -> None:
+    with pytest.raises(LLMError, match="base_url"):
+        list(PydAIStructuredLLM().complete_stream(AdvisorReply, system="s", prompt="p"))
+
+
+def test_advisor_converse_stream_ends_with_advisor_turn() -> None:
+    structured = FakeStructuredLLM(
+        [{"reply": "pandasを学ぶコースを作ろうか？", "ready": True, "brief": BRIEF}],
+        stream_chunk_size=8,
+    )
+    events = list(LearningAdvisor(structured).converse_stream(HISTORY))
+    assert any(isinstance(event, ReplyDelta) for event in events)
+    turn = events[-1].result
+    assert isinstance(turn, AdvisorTurn)
+    assert turn.ready is True
+    assert turn.reply == "pandasを学ぶコースを作ろうか？"
+
+
+def test_syllabus_designer_converse_stream_ends_with_syllabus_turn() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn(confirmed=True)], stream_chunk_size=10)
+    events = list(SyllabusDesigner(structured).converse_stream(BRIEF, HISTORY))
+    assert any(isinstance(event, ReplyDelta) for event in events)
+    turn = events[-1].result
+    assert isinstance(turn, SyllabusTurn)
+    assert turn.confirmed is True
+    assert turn.syllabus is not None
+
+
+def _stream_events(response) -> list[dict]:
+    """SSE 本文から data: 行の中身だけを JSON パースして返す。"""
+    frames = []
+    for block in response.text.split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data: "):
+                frames.append(json.loads(line[len("data: ") :]))
+    return frames
+
+
+def test_learning_api_advisor_stream_sse() -> None:
+    structured = FakeStructuredLLM(
+        [{"reply": "pandasを学ぶコースを作ろうか？", "ready": True, "brief": BRIEF}]
+    )
+    client = TestClient(create_app(_database_components(structured)))
+    response = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = _stream_events(response)
+    assert [frame["type"] for frame in frames] == ["delta", "delta", "turn"]
+    assert "".join(frame["text"] for frame in frames if frame["type"] == "delta") == (
+        "pandasを学ぶコースを作ろうか？"
+    )
+    turn = frames[-1]["turn"]
+    assert turn["ready"] is True
+    assert turn["brief"] == BRIEF
+
+
+def test_learning_api_syllabus_stream_sse() -> None:
+    structured = FakeStructuredLLM([_syllabus_turn()])
+    client = TestClient(create_app(_database_components(structured)))
+    response = client.post(
+        "/api/learning/syllabus/stream", json={"brief": BRIEF, "messages": HISTORY}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = _stream_events(response)
+    assert frames[-1]["type"] == "turn"
+    assert frames[-1]["turn"]["confirmed"] is False
+    assert frames[-1]["turn"]["syllabus"] == _syllabus()
+
+
+def test_learning_api_stream_requires_streaming_structured() -> None:
+    # structured 無しは 503。
+    client = TestClient(create_app(_database_components(None)))
+    no_structured = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
+    assert no_structured.status_code == 503
+
+    # complete_stream を持たない structured でも 503。
+    class _NoStreamStructured:
+        def complete(self, output_model, **kwargs):
+            raise LLMError("使われません")
+
+    client = TestClient(create_app(_database_components(_NoStreamStructured())))
+    response = client.post("/api/learning/advisor/stream", json={"messages": HISTORY})
+    assert response.status_code == 503
+
+
+def _failed_validation_feedback_prompt(structured: FakeStructuredLLM) -> str | None:
+    """修復再生成に使われたプロンプトがあれば返す。"""
+    for call in structured.calls:
+        if "前回の実行で出た問題" in call["prompt"]:
+            return call["prompt"]
+    return None
+
+
+def test_generator_validates_every_lesson_before_adopting() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    observed: list[int] = []
+
+    def validator(cells) -> str | None:
+        observed.append(len(cells))
+        return None
+
+    course = CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+    assert observed == [len(_lesson_cells()["cells"])] * 3
+
+
+def test_generator_regenerates_lesson_when_validation_fails() -> None:
+    # 1 レッスン目の 1 回目の実行検証だけ失敗し、修復再生成で通る。
+    structured = FakeStructuredLLM(
+        [_lesson_cells(), _lesson_cells(), _lesson_cells(), _lesson_cells()]
+    )
+    calls = {"count": 0}
+
+    def validator(cells) -> str | None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return "2 番目のコードセルが実行に失敗しました: KeyError: 'price'"
+        return None
+
+    course = CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(course.lessons) == 3
+    assert calls["count"] == 4  # 3 レッスンの検証 + 1 回目の修復再検証
+    prompt = _failed_validation_feedback_prompt(structured)
+    assert prompt is not None
+    assert "実行検証の結果" in prompt
+    assert "KeyError: 'price'" in prompt
+
+
+def test_generator_gives_up_after_max_attempts() -> None:
+    responses = [_lesson_cells() for _ in range(LESSON_ATTEMPTS)]
+    structured = FakeStructuredLLM(responses)
+    attempts: list[int] = []
+
+    def validator(cells) -> str | None:
+        attempts.append(1)
+        return "2 番目のコードセルが実行に失敗しました: NameError: df"
+
+    with pytest.raises(LessonValidationError, match="エラーが解消できませんでした"):
+        CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
+    assert len(attempts) == LESSON_ATTEMPTS

@@ -70,10 +70,21 @@
   .chat-message { white-space: pre-wrap; border-radius: 12px; padding: .55rem .8rem; max-width: 90%; }
   .chat-message.assistant { background: #fff3d6; align-self: flex-start; }
   .chat-message.user { background: #f3e7d2; align-self: flex-end; }
+  .chat-thought { font-size: .84rem; color: #8a7a63; margin-bottom: .35rem; }
+  .chat-thought summary { cursor: pointer; user-select: none; }
+  .chat-thought pre { margin: .3rem 0 0; padding: .45rem .6rem; background: #fbf6ea; border: 1px solid var(--line);
+    border-radius: 8px; white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow-y: auto; font-family: inherit; }
+  .chat-message.stream-failed { background: #ffefef; color: #a33; }
   #chatForm { display: flex; gap: .5rem; }
   #chatInput { flex: 1; min-width: 0; font: inherit; border: 1.5px solid var(--line); border-radius: 10px; padding: .5rem .7rem; }
   #chatActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
   #courseProgress { color: #8a7a63; }
+  #syllabusCard { border: 2px dashed var(--accent-line); background: #fffdf6; border-radius: 12px; padding: .7rem .9rem; margin: .7rem 0; }
+  #syllabusCard h3 { margin: 0 0 .2rem; font-size: 1.02rem; }
+  #syllabusCard .desc { margin: 0 0 .4rem; font-size: .92rem; color: #8a7a63; }
+  #syllabusCard ol { margin: .2rem 0 0; padding-left: 1.4rem; }
+  #syllabusCard .lesson-obj { color: #8a7a63; font-size: .88rem; }
+  #syllabusCard .hint { font-size: .85rem; color: #b09a76; margin-top: .5rem; }
   #loading { text-align: center; padding: 3rem 1rem; color: #8a7a63; }
   .material-card { display: block; width: 100%; text-align: left; margin-bottom: .6rem; padding: .7rem .9rem; }
   .material-card h3 { margin: 0 0 .15rem; font-size: 1.02rem; }
@@ -115,8 +126,10 @@
         <input id="chatInput" autocomplete="off" maxlength="4000" placeholder="例: pandasで売上データを集計したい" aria-label="学びたいこと">
         <button id="sendMessage" class="primary" type="submit">送信</button>
       </form>
+      <div id="syllabusCard" hidden></div>
       <div id="chatActions">
-        <button id="createCourse" class="primary" hidden>この内容でコースを作る</button>
+        <button id="planSyllabus" class="primary" hidden>この内容でシラバスを作る</button>
+        <button id="confirmCourse" class="primary" hidden>このシラバスでコースを作る</button>
         <span id="courseProgress" role="status"></span>
       </div>
     </section>
@@ -140,6 +153,10 @@ let currentLesson = 0;      // 表示中のレッスン
 let running = false;        // セル実行中はほかの実行を止める
 const advisorHistory = [];
 let advisorBrief = null;
+// 教材作成は 2 段階の会話: advisor (何をするか) → syllabus (シラバス確定)。
+// syllabus 段階では入力した会話が /syllabus 宛になり、会話でシラバスを練り直す。
+let chatStage = "advisor";
+let currentSyllabus = null;
 const lessonDone = new Set(); // 1つ以上セルを実行したレッスン
 
 // ---- 小さなマークダウンレンダラ (見出し/強調/コード/リスト/リンク) ----
@@ -218,6 +235,97 @@ function addChatMessage(role, text) {
   message.textContent = text;
   document.getElementById("chatMessages").appendChild(message);
   message.scrollIntoView({ block: "nearest" });
+  return message;
+}
+
+// ---- 学習チャットの SSE ストリーミング ----
+// thinking は折りたたみ済みの「思考中」パネルへ、delta は本文へ逐次描画し、
+// turn (確定 JSON) で権威あるテキストと段階状態を確定させる。
+function createStreamingMessage() {
+  const message = document.createElement("div");
+  message.className = "chat-message assistant";
+  const reply = document.createElement("div");
+  message.appendChild(reply);
+  document.getElementById("chatMessages").appendChild(message);
+  message.scrollIntoView({ block: "nearest" });
+  let thought = null; // { details, summary, pre } を保持する（DOM 要素そのものは返さない）
+  const ensureThought = () => {
+    if (thought) return thought;
+    const details = document.createElement("details");
+    details.className = "chat-thought";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = "💭 思考中…";
+    const pre = document.createElement("pre");
+    details.append(summary, pre);
+    message.insertBefore(details, reply);
+    thought = { details, summary, pre };
+    return thought;
+  };
+  return {
+    message,
+    thought: (text) => {
+      const t = ensureThought();
+      t.pre.textContent += text;
+      message.scrollIntoView({ block: "nearest" });
+    },
+    delta: (text) => {
+      if (thought) { thought.details.open = false; thought.summary.textContent = "💭 考えたこと"; }
+      reply.textContent += text;
+      message.scrollIntoView({ block: "nearest" });
+    },
+    settle: (finalText) => {
+      if (thought) thought.details.remove();
+      reply.textContent = finalText;
+    },
+    fail: (detail) => {
+      if (thought) thought.details.remove();
+      message.classList.add("stream-failed");
+      reply.textContent = (reply.textContent ? reply.textContent + "\n" : "") + detail;
+    },
+  };
+}
+
+async function streamLearningTurn(url, body, bubble) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText || String(res.status);
+    try { detail = (await res.json()).detail || detail; } catch { /* ignore */ }
+    throw new Error(detail);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let turn = null;
+  const handle = (ev) => {
+    if (ev.type === "turn") turn = ev.turn;
+    else if (ev.type === "thinking") bubble.thought(ev.text);
+    else if (ev.type === "delta") bubble.delta(ev.text);
+    else if (ev.type === "error") throw new Error(ev.detail || "ストリームでエラーが発生しました");
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) >= 0) {
+      for (const line of buf.slice(0, idx).split("\n")) {
+        if (line.startsWith("data: ")) {
+          try { handle(JSON.parse(line.slice(6))); } catch (err) {
+            if (err instanceof SyntaxError) continue;
+            throw err;
+          }
+        }
+      }
+      buf = buf.slice(idx + 2);
+    }
+  }
+  if (!turn) throw new Error("応答の受信を途中で終えてしまいました");
+  return turn;
 }
 
 document.getElementById("chatForm").addEventListener("submit", async (event) => {
@@ -230,30 +338,95 @@ document.getElementById("chatForm").addEventListener("submit", async (event) => 
   input.value = "";
   const send = document.getElementById("sendMessage");
   send.disabled = true;
+  const bubble = createStreamingMessage();
   try {
-    const turn = await jpost(API + "/advisor", { messages: advisorHistory.slice(-40) });
-    advisorHistory.push({ role: "assistant", content: turn.reply });
-    addChatMessage("assistant", turn.reply);
-    advisorBrief = turn.ready ? turn.brief : null;
-    document.getElementById("createCourse").hidden = !advisorBrief;
+    if (chatStage === "syllabus") {
+      // シラバス確定後の会話はシラバス相談に送る (改訂 or そのまま維持)。
+      await streamSyllabusTurn(bubble);
+    } else {
+      const turn = await streamLearningTurn(API + "/advisor/stream",
+        { messages: advisorHistory.slice(-40) }, bubble);
+      bubble.settle(turn.reply);
+      advisorHistory.push({ role: "assistant", content: turn.reply });
+      advisorBrief = turn.ready ? turn.brief : null;
+      document.getElementById("planSyllabus").hidden = !advisorBrief;
+    }
   } catch (err) {
-    addChatMessage("assistant", "相談の送信に失敗しました: " + String(err.message || err));
+    bubble.fail("相談の送信に失敗しました: " + String(err.message || err));
   } finally {
     send.disabled = false;
     input.focus();
   }
 });
 
-document.getElementById("createCourse").addEventListener("click", async () => {
+// ---- シラバス相談 (レッスンを作る前に会話でシラバスを確定させる) ----
+async function streamSyllabusTurn(bubble) {
+  const turn = await streamLearningTurn(API + "/syllabus/stream", {
+    brief: advisorBrief,
+    messages: advisorHistory.slice(-40),
+    syllabus: currentSyllabus,
+  }, bubble);
+  bubble.settle(turn.reply);
+  advisorHistory.push({ role: "assistant", content: turn.reply });
+  currentSyllabus = turn.syllabus;
+  renderSyllabus(turn.confirmed);
+}
+
+function renderSyllabus(confirmed) {
+  const card = document.getElementById("syllabusCard");
+  if (!currentSyllabus) { card.hidden = true; return; }
+  const lessons = (currentSyllabus.lessons || []).map((l) =>
+    "<li><strong>" + esc(l.title) + "</strong>" +
+    (l.objective ? '<div class="lesson-obj">' + esc(l.objective) + "</div>" : "") +
+    "</li>"
+  ).join("");
+  const hint = confirmed
+    ? "この内容でよさそうなら、下のボタンでコースを作り始めよう！"
+    : "気になるところはこのままチャットで教えてね。慣れてきたら下のボタンでコースを作成できるよ。";
+  card.innerHTML =
+    "<h3>📋 現在のシラバス: " + esc(currentSyllabus.title) + "</h3>" +
+    '<p class="desc">' + esc(currentSyllabus.description || "") + "</p>" +
+    "<ol>" + lessons + "</ol>" +
+    '<div class="hint">' + hint + "</div>";
+  card.hidden = false;
+  document.getElementById("confirmCourse").hidden = false;
+  card.scrollIntoView({ block: "nearest" });
+}
+
+document.getElementById("planSyllabus").addEventListener("click", async () => {
   if (!advisorBrief) return;
-  const button = document.getElementById("createCourse");
+  const button = document.getElementById("planSyllabus");
   const progress = document.getElementById("courseProgress");
+  button.disabled = true;
+  button.hidden = true;
+  progress.textContent = "シラバスを設計しています…";
+  chatStage = "syllabus";
+  const bubble = createStreamingMessage();
+  try {
+    await streamSyllabusTurn(bubble);
+    progress.textContent = "";
+  } catch (err) {
+    progress.textContent = "";
+    button.hidden = false;
+    bubble.fail("シラバスの作成に失敗しました: " + String(err.message || err));
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("confirmCourse").addEventListener("click", async () => {
+  if (!currentSyllabus) return;
+  const planButton = document.getElementById("planSyllabus");
+  const button = document.getElementById("confirmCourse");
+  const progress = document.getElementById("courseProgress");
+  planButton.disabled = true;
   button.disabled = true;
   progress.textContent = "コースを設計しています…";
   try {
     const created = await jpost(API + "/courses", {
       brief: advisorBrief,
       messages: advisorHistory.slice(-40),
+      syllabus: currentSyllabus,
     });
     let job;
     do {
@@ -275,6 +448,7 @@ document.getElementById("createCourse").addEventListener("click", async () => {
   } catch (err) {
     progress.textContent = "コース作成に失敗しました: " + String(err.message || err);
   } finally {
+    planButton.disabled = false;
     button.disabled = false;
   }
 });

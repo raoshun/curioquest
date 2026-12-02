@@ -1,7 +1,9 @@
 """scikit-learn インタラクティブ学習 API。
 
 ノートブック風の UI（/learn）から呼ばれる、カリキュラム取得と
-カーネルセッション操作を提供する。重たいセル実行（学習は数秒かかる）は
+カーネルセッション操作を提供する。教材作成は
+アドバイザー相談 → シラバス相談（会話で確定） → レッスン生成 の順で進む。
+重たいセル実行（学習は数秒かかる）は
 スレッドプールで実行し、イベントループを止めない。
 
 家族向けホーム LAN 利用を想定した機能で、カーネルはサーバー権限で
@@ -12,24 +14,37 @@ from __future__ import annotations
 
 import atexit
 import importlib.util
+import json
 import logging
-from collections.abc import Mapping
+import queue
+import threading
+from collections.abc import Iterator, Mapping
 from typing import Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from curioquest.api.deps import API, AppComponents, cq
 from curioquest.learn import SKLEARN_COURSE, CellResult
 from curioquest.learn.advisor import LearningAdvisor
-from curioquest.learn.coursegen import CourseGenerator, GeneratedCourses, _Job
+from curioquest.learn.coursegen import (
+    CourseGenerator,
+    GeneratedCourses,
+    LessonValidationError,
+    LessonValidator,
+    SyllabusDesigner,
+    SyllabusOutput,
+    _Job,
+)
 from curioquest.learn.environments import KernelEnvironments
 from curioquest.learn.kernel import KernelDied
 from curioquest.learn.materials import LearningMaterials
 from curioquest.learn.sessions import LearningSessions
+from curioquest.learn.validator import KernelLessonValidator
 from curioquest.llm.base import LLMError
-from curioquest.llm.structured import StructuredLLM
+from curioquest.llm.structured import Completed, ReplyDelta, StreamEvent, StructuredLLM
 
 logger = logging.getLogger("curioquest.api.learning")
 
@@ -50,9 +65,18 @@ class AdvisorIn(BaseModel):
     messages: list[ConversationMessage] = Field(max_length=40)
 
 
+class SyllabusIn(BaseModel):
+    brief: dict[str, str]
+    messages: list[ConversationMessage] = Field(max_length=40)
+    # 相談中に確定しつつあるシラバス。最初は None、以降は毎回最新のものを送る。
+    syllabus: SyllabusOutput | None = None
+
+
 class CourseIn(BaseModel):
     brief: dict[str, str]
     messages: list[ConversationMessage] = Field(max_length=40)
+    # 会話で確定したシラバス。これが無い状態でコース生成は始めない。
+    syllabus: SyllabusOutput
 
 
 class SessionIn(BaseModel):
@@ -74,11 +98,14 @@ def add_learning_routes(
     app: FastAPI,
     components: AppComponents | None = None,
     learn_environments: KernelEnvironments | None = None,
+    lesson_validator: LessonValidator | None = None,
 ) -> None:
     """学習 API とセッション管理をアプリに取り付ける。
 
     components.db がある場合、生成した教材は SQLite に恒久保存され、
     再起動後も `/learning/materials` 一覧から復習できる。
+    lesson_validator を渡すとレッスン生成の実行検証を差し替えられる
+    (既定は KernelLessonValidator で、実際にコードを実行して確認する)。
     """
     sessions = LearningSessions()
     app.state.learning_sessions = sessions
@@ -133,15 +160,49 @@ def add_learning_routes(
             ) from exc
         return turn.to_dict()
 
+    @app.post(f"{API}/learning/syllabus")
+    async def learning_syllabus(body: SyllabusIn, request: Request) -> dict:
+        """シラバス相談の 1 ターン。案の作成・改訂し、学習者が納得したら confirmed を返す。"""
+        structured = _require_structured(request)
+        history = [message.model_dump() for message in body.messages]
+        try:
+            turn = await run_in_threadpool(
+                SyllabusDesigner(structured).converse, body.brief, history, body.syllabus
+            )
+        except LLMError as exc:
+            logger.warning("シラバス相談の応答に失敗: %s", exc)
+            raise HTTPException(status_code=502, detail="シラバスの相談ができませんでした") from exc
+        return turn.to_dict()
+
+    @app.post(f"{API}/learning/advisor/stream")
+    def learning_advisor_stream(body: AdvisorIn, request: Request) -> StreamingResponse:
+        """アドバイザー相談を SSE で 1 ターン。thinking/delta/turn を逐次配信する。"""
+        structured = _require_streaming_structured(request)
+        history = [message.model_dump() for message in body.messages]
+        events = LearningAdvisor(structured).converse_stream(history)
+        return _structured_stream_response(events, "アドバイザーの応答を作れませんでした")
+
+    @app.post(f"{API}/learning/syllabus/stream")
+    def learning_syllabus_stream(body: SyllabusIn, request: Request) -> StreamingResponse:
+        """シラバス相談を SSE で 1 ターン。thinking/delta/turn を逐次配信する。"""
+        structured = _require_streaming_structured(request)
+        history = [message.model_dump() for message in body.messages]
+        events = SyllabusDesigner(structured).converse_stream(body.brief, history, body.syllabus)
+        return _structured_stream_response(events, "シラバスの相談ができませんでした")
+
     @app.post(f"{API}/learning/courses", status_code=202)
     def learning_course_create(
         body: CourseIn,
         request: Request,
         background_tasks: BackgroundTasks,
     ) -> dict[str, str]:
+        """会話で確定したシラバスをもとにレッスン生成ジョブを開始する。"""
         structured = _require_structured(request)
         job = generated_courses.new_job()
         history = [message.model_dump() for message in body.messages]
+        validator = lesson_validator or KernelLessonValidator(
+            body.brief.get("library", ""), environments
+        )
         background_tasks.add_task(
             _generate_course_job,
             structured,
@@ -149,6 +210,8 @@ def add_learning_routes(
             job,
             body.brief,
             history,
+            body.syllabus,
+            validator,
         )
         return {"jobId": job.id}
 
@@ -243,23 +306,103 @@ def _require_structured(request: Request) -> StructuredLLM:
     return structured
 
 
+def _require_streaming_structured(request: Request) -> StructuredLLM:
+    structured = _require_structured(request)
+    if not hasattr(structured, "complete_stream"):
+        raise HTTPException(status_code=503, detail="この構成ではストリーミング相談できません")
+    return structured
+
+
+_STREAM_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
+_STREAM_KEEPALIVE_SEC = 15.0
+
+
+def _sse(payload: dict[str, object]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _structured_stream_response(
+    events: Iterator[StreamEvent], fail_detail: str
+) -> StreamingResponse:
+    """構造化 LM ストリームイベント SSE に変換。`thinking` は表示専用。
+
+    thought → `{{"type": "thinking", "text": ...}}`
+    reply 差分 → `{{"type": "delta", "text": ...}}`
+    確定 → `{{"type": "turn", "turn": {{...}}}}`（非ストリーム版と同じ JSON）
+    """
+    event_queue: queue.Queue[str | None] = queue.Queue(maxsize=200)
+
+    _SENTINEL = None
+
+    def put(item: str | None) -> None:
+        # イベントが溢れても対話を止めない。Client 切断時 (GeneratorExit) もここで抜ける。
+        while True:
+            try:
+                event_queue.put(item, timeout=5.0)
+                return
+            except queue.Full:
+                continue
+
+    def worker() -> None:
+        try:
+            for event in events:
+                if isinstance(event, Completed):
+                    put(_sse({"type": "turn", "turn": event.result.to_dict()}))
+                elif isinstance(event, ReplyDelta):
+                    put(_sse({"type": "delta", "text": event.text}))
+                else:  # ThoughtDelta
+                    put(_sse({"type": "thinking", "text": event.text}))
+        except LLMError as exc:
+            logger.warning("学習チャットのストリーミングに失敗: %s", exc)
+            put(_sse({"type": "error", "detail": fail_detail, "status": 502}))
+        except Exception:
+            logger.exception("学習チャットのストリーミングで想定外エラー")
+            put(_sse({"type": "error", "detail": fail_detail, "status": 502}))
+        finally:
+            put(_SENTINEL)
+
+    def drain() -> Iterator[str]:
+        while True:
+            try:
+                item = event_queue.get(timeout=_STREAM_KEEPALIVE_SEC)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is _SENTINEL:
+                break
+            yield item
+
+    threading.Thread(target=worker, daemon=True, name="cq-learn-stream").start()
+    return StreamingResponse(drain(), media_type="text/event-stream", headers=_STREAM_HEADERS)
+
+
 def _generate_course_job(
     structured: StructuredLLM,
     courses: GeneratedCourses,
     job: _Job,
     brief: Mapping[str, str],
     history: list[dict[str, str]],
+    syllabus: SyllabusOutput,
+    validator: LessonValidator | None = None,
 ) -> None:
     def update_progress(done: int, total: int, stage: str) -> None:
         courses.update_job(job, done=done, total=total, stage=stage)
 
     try:
-        course = CourseGenerator(structured).generate(brief, history, update_progress)
+        course = CourseGenerator(structured, validator).generate(
+            brief, history, syllabus, update_progress
+        )
         course_id = courses.add(course)
         courses.update_job(job, status="done", course_id=course_id, stage="完了")
     except LLMError as exc:
         logger.warning("学習コース生成に失敗 job_id=%s: %s", job.id, exc)
         courses.update_job(job, status="error", error=f"コースを作成できませんでした: {exc}")
+    except LessonValidationError as exc:
+        logger.warning("学習コースの実行検証に失敗 job_id=%s: %s", job.id, exc)
+        courses.update_job(job, status="error", error=str(exc))
     except Exception:
         logger.exception("学習コース生成中に予期しないエラー job_id=%s", job.id)
         courses.update_job(
