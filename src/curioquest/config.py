@@ -20,6 +20,9 @@ ENV_MISSION_GENERATION = "CURIOQUEST_MISSION_GENERATION"
 ENV_TTS_CACHE = "CURIOQUEST_TTS_CACHE"
 ENV_TTS_CACHE_DIR = "CURIOQUEST_TTS_CACHE_DIR"
 ENV_TTS_WARMUP = "CURIOQUEST_TTS_WARMUP"
+ENV_WEB_SEARCH_PROVIDER = "CURIOQUEST_WEB_SEARCH_PROVIDER"
+ENV_TAVILY_API_KEY = "CURIOQUEST_TAVILY_API_KEY"
+ENV_WEB_SEARCH_MAX_RESULTS = "CURIOQUEST_WEB_SEARCH_MAX_RESULTS"
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
@@ -54,11 +57,16 @@ class Settings:
     tts_cache_dir: str | None = None
     # 起動時に定型応答を裏でプリ合成する (08-voice-cache 13-1)。キャッシュ有効時のみ意味がある
     tts_warmup_enabled: bool = True
+    # ウェブ検索 (off|duckduckgo|ddgs|tavily)。off の間は LLM への外部情報注入も MCP も無効
+    web_search_provider: str = "off"
+    tavily_api_key: str | None = None
+    web_search_max_results: int = 5
 
 
 def settings_from_env() -> Settings:
     """環境変数から設定を組み立てる。未設定の項目はデフォルトを使う。"""
     speaker_raw = os.environ.get(ENV_VOICEVOX_DEFAULT_SPEAKER, "").strip()
+    max_results_raw = os.environ.get(ENV_WEB_SEARCH_MAX_RESULTS, "").strip()
     return Settings(
         llm_base_url=os.environ.get(ENV_LLM_BASE_URL, "http://localhost:11434/v1"),
         llm_model=os.environ.get(ENV_LLM_MODEL, "qwen2.5"),
@@ -71,4 +79,7 @@ def settings_from_env() -> Settings:
         tts_cache_enabled=_env_flag(ENV_TTS_CACHE, True),
         tts_cache_dir=os.environ.get(ENV_TTS_CACHE_DIR) or None,
         tts_warmup_enabled=_env_flag(ENV_TTS_WARMUP, True),
+        web_search_provider=os.environ.get(ENV_WEB_SEARCH_PROVIDER, "off").strip().lower() or "off",
+        tavily_api_key=os.environ.get(ENV_TAVILY_API_KEY) or os.environ.get("TAVILY_API_KEY"),
+        web_search_max_results=int(max_results_raw) if max_results_raw.isdigit() else 5,
     )

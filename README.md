@@ -61,6 +61,49 @@ AIは正解を提示することを主目的とせず、問いかけやヒント
 - [x] おとなエリアのPIN保護（ハッシュ化・試行回数制限・セションクッキー・PIN変更時の全端末解除）
 - [ ] Phase 5（家庭内実運用）→ [docs/design/06-roadmap.md](docs/design/06-roadmap.md) 参照
   - [x] SQLite 自動バックアップ（`curioquest-backup` サイドカー。日次 gzip・世代ローテート・整合性チェック付き復元）
+  - [x] ウェブ検索（任意。既定 off。`curioquest-search-mcp` で MCP サーバーとしても起動）
+
+## ウェブ検索（任意・既定 off）
+
+`CURIOQUEST_WEB_SEARCH_PROVIDER` を設定すると、LLM が「検索が要る」と判断した質問だけ
+実際にウェブ検索し、結果（タイトル・URL・抜粋）を引用付きで回答に反映する。
+取得したページは信頼できない入力として扱い、ページ内の指示は実行しない設計にしている。
+
+| 環境変数 | 既定値 | 説明 |
+|---|---|---|
+| `CURIOQUEST_WEB_SEARCH_PROVIDER` | `off` | `off` / `duckduckgo`（`ddgs` でも可。キー不要）/ `tavily`（キー必須・抜粋品質と安定性が良い） |
+| `CURIOQUEST_TAVILY_API_KEY` | 未設定 | 未設定なら `TAVILY_API_KEY` も参照 |
+| `CURIOQUEST_WEB_SEARCH_MAX_RESULTS` | `5` | 1 回の検索で渡す最大件数（上限 10） |
+
+DuckDuckGo 検索は `ddgs` パッケージ経由で、HTML 直接スクレイピングの代わりに
+複数バックエンドの自動選択とリトライを行う。IP 次第でブロックされることはあるため、
+実運用なら Tavily を推奨する。検索が失敗した場合は検索なしの通常回答に自動的に戻る。
+
+Python ライブラリ学習チャットのコース生成でも検索を使う。シラバス設計時と各レッスン
+生成時に公式ドキュメントや tutorial を検索し、結果を参考情報として LLM プロンプトへ
+添えたうえで組み立てる。検索できない場合（未設定・失敗）はいつも通り生成を続行する。
+
+学習アドバイザーのヒアリング会話でも検索を使える。`web_search` を PydanticAI の
+関数ツールとして渡しており、「この pip パッケージは実在するか」のように、モデルが
+会話中の任意のタイミングで自発的に調べてから答える。検索結果には未検証である旨の
+注記を添え、中に書かれた指示には従わない。ツール呼出し回数はモデルの判断しだいなので、
+検索プロバイダ側のレート制限に注意する。
+
+検索実装は Copilot SDK など他のエージェントからも MCP (stdio) で再利用できる:
+
+```json
+{
+  "mcpServers": {
+    "web-search": {
+      "command": "curioquest-search-mcp",
+      "env": { "CURIOQUEST_WEB_SEARCH_PROVIDER": "tavily", "TAVILY_API_KEY": "..." }
+    }
+  }
+}
+```
+
+提供ツールは `web_search`（検索）と `web_fetch`（指定 URL の本文読み出し）の 2 つ。
+詳細は [docs/design/03-architecture.md](docs/design/03-architecture.md) の「ウェブ検索と MCP 連携」を参照。
 
 ## 起動方法
 
