@@ -7,7 +7,10 @@ import json
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+from pydantic_ai import Agent, PromptedOutput
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
 
 from curioquest.api import create_app
 from curioquest.api.deps import AppComponents
@@ -165,6 +168,44 @@ def test_advisor_without_search_has_no_tools() -> None:
     call = structured.calls[0]
     assert call["tools"] == []
     assert "web_search ツール" not in str(call["system"])
+
+
+def test_web_search_tool_works_in_real_agent_loop() -> None:
+    """pydantic-ai の実行ループで web_search -> 結果参照 -> 構造化回答が成立する。
+
+    FakeStructuredLLM は Agent ループを通さないため、PromptedOutput とツールの
+    互換性はこのテストで保証する（pydantic-ai のアップデート対策）。
+    """
+    import json
+
+    from curioquest.search.agent_tools import create_search_tools
+
+    turns = {"n": 0}
+
+    async def model_fn(messages, info):
+        turns["n"] += 1
+        if turns["n"] == 1:
+            call = ToolCallPart("web_search", {"query": "copilot-sdk pip"})
+            return ModelResponse(parts=[call], model_name="fake")
+        payload = {"answer": "https://example.org/pypi を参照できた"}
+        return ModelResponse(parts=[TextPart(json.dumps(payload))], model_name="fake")
+
+    class Answer(BaseModel):
+        answer: str
+
+    search = FakeSearch(
+        results=[
+            SearchResult(title="copilot-sdk", url="https://example.org/pypi", snippet="SDK 抜粋")
+        ]
+    )
+    agent = Agent(
+        FunctionModel(model_fn),
+        output_type=PromptedOutput(Answer),
+        tools=list(create_search_tools(search)),
+    )
+    output = agent.run_sync("pip パッケージ名を調べて")
+    assert search.queries == ["copilot-sdk pip"]
+    assert "example.org" in output.output.answer
 
 
 def test_course_generator_creates_independent_lessons_and_progress() -> None:
