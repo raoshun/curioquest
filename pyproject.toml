@@ -29,6 +29,7 @@ learn = [
 [project.scripts]
 curioquest-api = "curioquest.api.main:main"
 curioquest-backup = "curioquest.backup:main"
+curioquest-search-mcp = "curioquest.search.mcp_server:main"
 
 [dependency-groups]
 dev = [
