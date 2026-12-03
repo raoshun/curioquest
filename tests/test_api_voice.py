@@ -23,6 +23,7 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
+from curioquest.engine.engine import _REPEAT_REQUEST
 from curioquest.llm.fake import FakeLLM
 
 DAY = (date.today() - timedelta(days=1)).isoformat()
@@ -271,3 +272,82 @@ def test_voice_recognition_failure_logs_stage(
     lines = [r.getMessage() for r in caplog.records if "voice_turn" in r.getMessage()]
     assert len(lines) == 1
     assert "failed=stt" in lines[0]
+
+
+# --- 定型文対話モード (Issue #7) --------------------------------------------
+
+
+def start_session(client: TestClient) -> dict:
+    child = client.post("/api/children", json={"nickname": "ことり"}).json()
+    return client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
+
+
+def test_locked_voice_repeats_from_candidate_id(voice_components: AppComponents) -> None:
+    # 音声認識テキストが候補の定型文なら ID と突き合わせて意図を決める (13-2)
+    comp = voice_components
+    stt, tts = FakeStt(texts=["もういちど。"]), FakeTts()
+    client = make_client(comp, stt=stt, tts=tts)
+    sess = start_session(client)
+    store = comp.store
+    before = child_message_count(store, sess["child_id"])
+
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/voice?candidate_locked=true",
+        content=b"RIFFfake-wav",
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # 直前の assistant 発話をそのまま再生する。LLM も合成も走らない = TTS キャッシュヒット
+    assert body["reply"] == sess["reply"]
+    assert body["audio_wav_b64"]
+    assert child_message_count(store, sess["child_id"]) == before
+    assert [c["id"] for c in body["candidates"]]
+
+
+def test_locked_voice_unmatched_transcript_asks_to_repeat(voice_components: AppComponents) -> None:
+    comp = voice_components
+    stt, tts = FakeStt(texts=["きょうはいいたいことをわすれたよ"]), FakeTts()
+    client = make_client(comp, stt=stt, tts=tts)
+    sess = start_session(client)
+    store = comp.store
+    before = child_message_count(store, sess["child_id"])
+
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/voice?candidate_locked=true",
+        content=b"RIFFfake-wav",
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # 候補に当てはまらない発話は発話なしと同じ扱い。意図のキーワード判定には進まない
+    assert body["reply"] == _REPEAT_REQUEST
+    assert child_message_count(store, sess["child_id"]) == before
+    assert [c["text"] for c in tts.calls] == [body["reply"]]  # 合成は聞き直しの 1 回だけ
+
+
+def test_unlocked_voice_matches_free_text_as_usual(voice_components: AppComponents) -> None:
+    comp = voice_components
+    client = make_client(comp, stt=FakeStt(texts=["やってみたよ"]))
+    sess = start_session(client)
+    store = comp.store
+    before = child_message_count(store, sess["child_id"])
+
+    resp = client.post(f"/api/sessions/{sess['session_id']}/voice", content=b"RIFFfake-wav")
+    assert resp.status_code == 200
+    assert "候補に当てはまらない" not in resp.json()["reply"]
+    assert child_message_count(store, sess["child_id"]) == before + 1
+
+
+def test_locked_flag_ignored_when_mode_disabled(voice_components: AppComponents) -> None:
+    # モード無効のサーバーでは candidate_locked を指定しても通常の発話として扱う
+    comp = replace(voice_components, candidates_enabled=False)
+    client = make_client(comp, stt=FakeStt(texts=["もういちど。"]))
+    sess = start_session(client)
+    store = comp.store
+    before = child_message_count(store, sess["child_id"])
+
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/voice?candidate_locked=true",
+        content=b"RIFFfake-wav",
+    )
+    assert resp.status_code == 200
+    assert child_message_count(store, sess["child_id"]) == before + 1

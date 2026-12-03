@@ -509,3 +509,72 @@ def test_dashboard_shows_what_parent_wants_to_know(
     assert row["recent_missions"][0]["mission_title"] == mission.title
     assert row["recent_missions"][0]["outcome"] in {"completed", "child_exit"}
     assert row["recent_conversations"][0]["id"] == session["session_id"]
+
+
+# --- 定型文対話モード (Issue #7) --------------------------------------------
+
+
+def open_session(client: TestClient) -> dict:
+    child = client.post("/api/children", json={"nickname": "ことり"}).json()
+    return client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
+
+
+def test_turn_responses_carry_candidates(client: TestClient) -> None:
+    sess = open_session(client)
+    assert {c["id"] for c in sess["candidates"]} == {
+        "repeat",
+        "help",
+        "hint-request",
+        "finish",
+        "speak-freely",
+    }
+    repeat = next(c for c in sess["candidates"] if c["id"] == "repeat")
+    assert repeat["label"] == "もういちど"
+    assert repeat["phrases"]  # 音声モードで「これで言いなさい」と示す定型文
+
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/message", json={"text": "ぞうがすき", "day": DAY}
+    )
+    assert [c["id"] for c in resp.json()["candidates"]]
+
+
+def test_message_with_candidate_id_needs_no_text(client: TestClient) -> None:
+    sess = open_session(client)
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/message",
+        json={"candidate_id": "speak-freely", "day": DAY},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["reply"]  # 固定の応答文
+    assert body["intent"] is None  # 意図は候補 ID から決まるのでテキスト判定は走らない
+
+
+def test_finish_candidate_ends_session_via_message_api(client: TestClient) -> None:
+    sess = open_session(client)
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/message",
+        json={"candidate_id": "finish", "day": DAY},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["finished"] is True
+    assert resp.json()["candidates"] == []  # おしまい後の画面にボタンは残らない
+
+
+def test_unknown_candidate_id_is_bad_request(client: TestClient) -> None:
+    sess = open_session(client)
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/message",
+        json={"candidate_id": "tan-kok-na-hatsuwa", "day": DAY},
+    )
+    assert resp.status_code == 400
+    assert "つかえません" in resp.json()["detail"]
+
+
+def test_candidates_hidden_when_mode_disabled(voice_components: AppComponents) -> None:
+    client = TestClient(
+        create_app(replace(voice_components, candidates_enabled=False)),
+        raise_server_exceptions=False,
+    )
+    sess = open_session(client)
+    assert sess["candidates"] == []  # モード無効なら候補を出さない

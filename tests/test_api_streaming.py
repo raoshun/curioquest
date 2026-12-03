@@ -24,6 +24,7 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
+from curioquest.engine.engine import _SPEAK_FREELY_REPLY
 from curioquest.llm.base import LLMError
 from curioquest.llm.fake import FakeLLM
 
@@ -193,3 +194,53 @@ def test_stream_events_never_leak_internal_markers(stream_components: AppCompone
     allowed = {"delta", "audio", "audio_error", "turn", "error"}
     for ev in events(resp.text):
         assert ev["type"] in allowed
+
+
+# --- 定型文対話モード (Issue #7) --------------------------------------------
+
+
+def test_message_stream_accepts_candidate_id(stream_components: AppComponents) -> None:
+    client = make_client(stream_components)
+    session_id = open_session(client)
+
+    resp = client.post(
+        f"/api/sessions/{session_id}/message/stream",
+        json={"candidate_id": "speak-freely", "day": DAY},
+    )
+    assert resp.status_code == 200
+    evs = events(resp.text)
+    turn = next(e for e in evs if e["type"] == "turn")["turn"]
+    reply = turn["reply"]
+    assert reply == _SPEAK_FREELY_REPLY
+    # 固定応答でも差分通知は流れる (UI は delta で文字を打ち出すが、LLM は呼ばない)
+    assert "".join(e["text"] for e in evs if e["type"] == "delta") == reply
+    assert [c["id"] for c in turn["candidates"]]
+
+
+def test_message_stream_unknown_candidate_is_error_400(stream_components: AppComponents) -> None:
+    client = make_client(stream_components)
+    session_id = open_session(client)
+
+    resp = client.post(
+        f"/api/sessions/{session_id}/message/stream",
+        json={"candidate_id": "mi-ta-candidate", "day": DAY},
+    )
+    assert resp.status_code == 200  # SSE ヘッダーは先に決まるため、エラーは event で返す
+    err = next(e for e in events(resp.text) if e["type"] == "error")
+    assert err["status"] == 400
+
+
+def test_voice_stream_resolves_candidate_from_transcript(stream_components: AppComponents) -> None:
+    stt, tts = FakeStt(texts=["もういちど"]), FakeTts()
+    comp = replace(stream_components, stt=stt, tts=tts)
+    client = TestClient(create_app(comp), raise_server_exceptions=False)
+    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
+
+    resp = client.post(
+        f"/api/sessions/{sess['session_id']}/voice/stream?candidate_locked=true",
+        content=b"RIFFfake-wav",
+    )
+    assert resp.status_code == 200
+    turn = next(e for e in events(resp.text) if e["type"] == "turn")["turn"]
+    assert turn["reply"] == sess["reply"]  # 直前の応答の再生になり、LLM は走らない

@@ -4,12 +4,22 @@
 思考の痕跡の評価のみ担い、状態の所有権は持たない。
 """
 
+from curioquest.engine.candidates import (
+    DEFAULT_DIALOGUE_CANDIDATES,
+    CandidateKind,
+    DialogueCandidate,
+    candidates_for_state,
+    match_candidate,
+    normalize,
+    resolve_intent,
+)
 from curioquest.engine.engine import (
     CANNED_REPLIES,
     DailyLimitExceeded,
     DialogueEngine,
     SessionClosed,
     TurnResult,
+    UnknownCandidate,
 )
 from curioquest.engine.missions import (
     GENERATED_ID_PREFIX,
@@ -23,8 +33,11 @@ from curioquest.engine.rules import ChildIntent, detect_intent, is_asking_for_he
 
 __all__ = [
     "CANNED_REPLIES",
+    "DEFAULT_DIALOGUE_CANDIDATES",
     "GENERATED_ID_PREFIX",
+    "CandidateKind",
     "ChildIntent",
+    "DialogueCandidate",
     "ClassicMissionPlanner",
     "DailyLimitExceeded",
     "DailyMissionPlanner",
@@ -32,8 +45,13 @@ __all__ = [
     "MissionPlanner",
     "SessionClosed",
     "TurnResult",
+    "UnknownCandidate",
+    "candidates_for_state",
     "classic_missions",
     "detect_intent",
     "digest_index",
     "is_asking_for_help",
+    "match_candidate",
+    "normalize",
+    "resolve_intent",
 ]

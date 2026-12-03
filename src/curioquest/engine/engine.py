@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -25,6 +25,11 @@ from curioquest.domain.models import (
     Mission,
     MissionEndReason,
     MissionOutcome,
+)
+from curioquest.engine.candidates import (
+    DEFAULT_DIALOGUE_CANDIDATES,
+    CandidateKind,
+    DialogueCandidate,
 )
 from curioquest.engine.rules import (
     FIRST_IDEA_CRITERION,
@@ -60,11 +65,13 @@ _FAREWELL_REPLY = "わかったよ。今日はここで終わりだね。また�
 _TIME_UP_REPLY = "今日の利用時間にきたみたい。今日はここまで。またあそぼう。"
 _IDLE_REPLY = "みんなかえりのじかんにいったみたい。またいっしょに考えような。"
 _REPEAT_REQUEST = "ごめんね、よく きこえなかった。もういっかい おしえてくれる？"
+_SPEAK_FREELY_REPLY = "いいよ。じぶんのことばで おしえてくれる？ まってるね。"
 
 # LLM を経由せず決まる応答文 (どこかのターンで必ず全文が音声化される)。
 # TTS キャッシュのウォームアップ対象に使う (08-voice-cache 13-1、Issue #8)。
 CANNED_REPLIES: tuple[str, ...] = (
     _REPEAT_REQUEST,
+    _SPEAK_FREELY_REPLY,
     SAFETY_REPLY,
     _FAREWELL_REPLY,
     _TIME_UP_REPLY,
@@ -81,6 +88,14 @@ class DailyLimitExceeded(Exception):
         super().__init__(f"child {child_id} daily limit {daily_limit_minutes}m reached")
         self.child_id = child_id
         self.daily_limit_minutes = daily_limit_minutes
+
+
+class UnknownCandidate(Exception):
+    """候補集合にない ID。UI が送る想定にあり、意図を決められない。"""
+
+    def __init__(self, candidate_id: str) -> None:
+        super().__init__(f"unknown candidate {candidate_id!r}")
+        self.candidate_id = candidate_id
 
 
 class SessionClosed(Exception):
@@ -178,11 +193,53 @@ class DialogueEngine:
         処理中に順へ通知する。LLM ストリーミング非対応や固定応答の経路では
         応答全体を 1 差分として通知する。
         """
+        return self._run(
+            session_id,
+            on_delta,
+            lambda emit: self._handle_turn_unlocked(
+                session_id, text, seconds_spent=seconds_spent, day=day, on_delta=emit
+            ),
+        )
+
+    def handle_candidate_turn(
+        self,
+        session_id: str,
+        candidate_id: str,
+        *,
+        seconds_spent: int = 0,
+        day: date | str | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        candidates: Iterable[DialogueCandidate] = DEFAULT_DIALOGUE_CANDIDATES,
+    ) -> TurnResult:
+        """定型文対話モードで候補 1 件を処理する（Issue #7、08-voice-cache 13-2）。
+
+        意図は候補 ID から直接決める。音声認識の誤りを意図として扱わない方針のため、
+        候補に当てはまらない音声はここでは扱わず、呼び出し側が空発話として聞き直す。
+        文言のやり取りだけで済む候補 (もういちど / 自由にしゃべる) は LLM を呼ばない。
+        """
+        return self._run(
+            session_id,
+            on_delta,
+            lambda emit: self._handle_candidate_unlocked(
+                session_id,
+                candidate_id,
+                seconds_spent=seconds_spent,
+                day=day,
+                on_delta=emit,
+                candidates=candidates,
+            ),
+        )
+
+    def _run(
+        self,
+        session_id: str,
+        on_delta: Callable[[str], None] | None,
+        work: Callable[[Callable[[str], None] | None], TurnResult],
+    ) -> TurnResult:
+        """セッション ゲートを保持して work を実行し、差分通知を集約する。"""
         if on_delta is None:
             with self._gate(session_id):
-                return self._handle_turn_unlocked(
-                    session_id, text, seconds_spent=seconds_spent, day=day
-                )
+                return work(None)
 
         emitted = False
 
@@ -193,9 +250,7 @@ class DialogueEngine:
                 on_delta(piece)
 
         with self._gate(session_id):
-            result = self._handle_turn_unlocked(
-                session_id, text, seconds_spent=seconds_spent, day=day, on_delta=_emit
-            )
+            result = work(_emit)
         if not emitted and result.reply:
             on_delta(result.reply)
         return result
@@ -224,8 +279,81 @@ class DialogueEngine:
         mission = self.store.get_mission(session.mission_id)
         character = self.store.get_character(session.character_id)
         self.store.append_message(session.id, child.id, MessageRole.CHILD, text)
-        intent = detect_intent(text)
+        return self._dispatch(
+            session,
+            child,
+            mission,
+            character,
+            detect_intent(text),
+            seconds_spent=seconds_spent,
+            day=day,
+            on_delta=on_delta,
+        )
 
+    def _handle_candidate_unlocked(
+        self,
+        session_id: str,
+        candidate_id: str,
+        *,
+        seconds_spent: int = 0,
+        day: date | str | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        candidates: Iterable[DialogueCandidate] = DEFAULT_DIALOGUE_CANDIDATES,
+    ) -> TurnResult:
+        """候補 ID から意図を決めて処理する本体（セッション ゲート保持済みで呼ぶ）。"""
+        candidate = next((c for c in candidates if c.id == candidate_id), None)
+        if candidate is None:
+            raise UnknownCandidate(candidate_id)
+
+        session = self.store.get_session(session_id)
+        if not session.is_active:
+            raise SessionClosed(session.id)
+        self._last_activity[session.id] = self._clock()
+
+        if candidate.kind is CandidateKind.REPEAT:
+            # 子どもの「もういちど」＝直前の応答をそのまま再生する。保存も LLM もしない
+            last = next(
+                (
+                    m.content
+                    for m in reversed(self.store.list_messages(session.id))
+                    if m.role is MessageRole.ASSISTANT
+                ),
+                None,
+            )
+            return TurnResult(session=session, reply=last or _REPEAT_REQUEST)
+
+        if candidate.kind is CandidateKind.SPEAK_FREELY:
+            # 自由入力の口火を切るだけのターン。子どもの発話は次のリクエストで届く
+            return TurnResult(session=session, reply=_SPEAK_FREELY_REPLY)
+
+        child = self.store.get_child(session.child_id)
+        mission = self.store.get_mission(session.mission_id)
+        character = self.store.get_character(session.character_id)
+        self.store.append_message(session.id, child.id, MessageRole.CHILD, candidate.label)
+        return self._dispatch(
+            session,
+            child,
+            mission,
+            character,
+            candidate.intent or ChildIntent.NORMAL,
+            seconds_spent=seconds_spent,
+            day=day,
+            on_delta=on_delta,
+        )
+
+    def _dispatch(
+        self,
+        session: DialogueSession,
+        child: Child,
+        mission: Mission,
+        character: Character,
+        intent: ChildIntent,
+        *,
+        seconds_spent: int = 0,
+        day: date | str | None = None,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> TurnResult:
+        """保存済みの 子ども発話に対する意図処理（自由入力と候補入力で共通）。"""
         if intent is ChildIntent.DANGEROUS:
             # 安全優先の固定応答へ切り替える（02-features.md 7-1）。LLM は呼ばない。
             self.store.append_message(
