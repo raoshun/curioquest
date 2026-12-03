@@ -30,11 +30,19 @@ from curioquest.engine.missions import (
     digest_index,
 )
 from curioquest.engine.rules import ChildIntent, detect_intent, is_asking_for_help
+from curioquest.engine.topics import (
+    TOPIC_KEYWORDS,
+    TopicDetection,
+    TopicId,
+    TopicMatch,
+    detect_topics,
+)
 
 __all__ = [
     "CANNED_REPLIES",
     "DEFAULT_DIALOGUE_CANDIDATES",
     "GENERATED_ID_PREFIX",
+    "TOPIC_KEYWORDS",
     "CandidateKind",
     "ChildIntent",
     "DialogueCandidate",
@@ -44,11 +52,15 @@ __all__ = [
     "DialogueEngine",
     "MissionPlanner",
     "SessionClosed",
+    "TopicDetection",
+    "TopicId",
+    "TopicMatch",
     "TurnResult",
     "UnknownCandidate",
     "candidates_for_state",
     "classic_missions",
     "detect_intent",
+    "detect_topics",
     "digest_index",
     "is_asking_for_help",
     "match_candidate",
