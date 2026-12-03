@@ -112,6 +112,11 @@
     <button id="stopWordHi" disabled>ストップ「はい!」</button>
     <button id="stopWordYada" disabled>ストップ「やだ!」</button>
   </div>
+  <!-- 定型文対話モード (Issue #7): 選ぶのはサーバーが返した候補だけ。音声はここから選ぶ -->
+  <div class="card" id="candidateCard" hidden>
+    <p id="candidateHint" style="margin:0 0 0.4rem">ことばを えらんで つたえてね</p>
+    <div class="row" id="candidateRow"></div>
+  </div>
   <div class="card">
     <div id="transcript">(ここで なにか おしえて くるよ)</div>
     <div class="qa reply" id="reply">(character の こたえは ここに でる)</div>
@@ -143,7 +148,8 @@
 // 子画面ロジック。API 既定値は子ども向けで PIN 不要、保護者書込みのみ PIN 必須。
 const $ = (id) => document.getElementById(id);
 const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
-const state = { childId: null, child: null, session: null };
+// candidates: サーバーが返した定型文の候補 (Issue #7)。freeSpeech はマイクで自由に話せるようにしたかどうか
+const state = { childId: null, child: null, session: null, candidates: [], freeSpeech: false };
 const api = async (path, opts = {}) => {
   const res = await fetch(`/api${opts.v1 === false ? "" : ""}${path}`, { headers: { "Content-Type": "application/json" }, ...opts });
   return res;
@@ -251,7 +257,10 @@ $("startBtn").addEventListener("click", async () => {
     $("stopWordHi").disabled = false;
     $("stopWordYada").disabled = false;
     set("turnStatus", state.session.reply);
-    set("recStatus", "マイクでも あいことばでも おしえられるよ");
+    state.freeSpeech = false;
+    renderCandidates(state.session.candidates);
+    set("recStatus", candidateMode() ? "ボタンで えらんでも、マイクで はなしても おしえられるよ"
+      : "マイクでも あいことばでも おしえられるよ");
   } catch (err) {
     set("homeStatus", `はじめることが できなかった: ${err.message}`);
     $("startBtn").disabled = false;
@@ -263,6 +272,8 @@ async function endTalk() {
     try { await post(`/sessions/${state.session.session_id}/complete`, {}); } catch { /* 終了失敗も終了したことにする */ }
   }
   state.session = null;
+  state.freeSpeech = false;
+  renderCandidates(null);
   $("micBtn").disabled = true; $("stopWordHi").disabled = true; $("stopWordYada").disabled = true;
   show("homeView");
   await refreshHome();
@@ -403,8 +414,10 @@ async function postVoice(wav, seconds) {
   stopPlayback();
   const handlers = { streamed: "", audio: makeAudioQueue(), words: "(こえで こたえたよ)" };
   set("turnStatus", "こえを おくって、かんがえて もらっているよ…");
+  // 候補しぼり込み中 (F13-3) は音声も候補からのみ えらぶ。しゃべりかけたい で解除できる
+  const locked = candidateMode() ? "&candidate_locked=true" : "";
   try {
-    await streamTurn(`/api/sessions/${state.session.session_id}/voice/stream?seconds_spent=${seconds}`,
+    await streamTurn(`/api/sessions/${state.session.session_id}/voice/stream?seconds_spent=${seconds}${locked}`,
       { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: wav }, handlers);
   } catch (err) { set("turnStatus", `つながり が きれた: ${err.message}`); }
   finally { busy = false; }
@@ -423,7 +436,55 @@ async function sendWords(text) {
 }
 $("stopWordHi").addEventListener("click", () => sendWords("はい!"));
 $("stopWordYada").addEventListener("click", () => sendWords("やだ!"));
+
+// ---- 定型文対話モード (Issue #7 / F13) ----
+// 子どもが選ぶのはサーバーが返す候補だけ。タップではラベルではなく candidate_id を送る。
+function candidateMode() {
+  return Boolean(state.session) && state.candidates.length > 0 && !state.freeSpeech;
+}
+
+function renderCandidates(list) {
+  state.candidates = list || [];
+  $("candidateCard").hidden = !(state.session && state.candidates.length);
+  const row = $("candidateRow");
+  row.innerHTML = "";
+  for (const cand of state.candidates) {
+    const btn = document.createElement("button");
+    btn.className = cand.id === "finish" || cand.id === "speak-freely" ? "" : "primary";
+    btn.textContent = cand.label;
+    btn.title = cand.phrases[0] || cand.label; // 開発確認用に見本のことばを示す
+    btn.onclick = () => sendCandidate(cand);
+    row.appendChild(btn);
+  }
+  $("candidateHint").textContent = state.freeSpeech
+    ? "マイクで じゆうに はなしても いいよ。ボタンで えらんでも OK"
+    : "ことばを えらんで つたえてね";
+}
+
+async function sendCandidate(cand) {
+  if (!state.session || busy) return;
+  if (cand.id === "speak-freely") { // マイクの候補しぼり込みを解くだけ (F13-2 の escape)
+    state.freeSpeech = true;
+    renderCandidates(state.candidates);
+    set("turnStatus", "マイクで じゆうに はなして いいよ");
+    return;
+  }
+  busy = true;
+  stopPlayback();
+  const handlers = { streamed: "", words: cand.label };
+  set("turnStatus", "ボタンで つたえて いるよ…");
+  try {
+    // ボタンを選ぶと候補から選ぶ mode に戻る (turn 描画前に戻しておき hint も直す)
+    state.freeSpeech = false;
+    await streamTurn(`/api/sessions/${state.session.session_id}/message/stream`,
+      { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidate_id: cand.id, seconds_spent: 0 }) }, handlers);
+  } catch (err) { set("turnStatus", `おくれなかった: ${err.message}`); }
+  finally { busy = false; }
+}
+
 function renderTurn(out, words, transcript, streamed) {
+  renderCandidates(out.finished ? null : out.candidates);
   if (out.thinking_summary) $("transcript").textContent = `きろく: ${out.thinking_summary}`;
   // ストリームが途中で切れて turn が届かなかったときは、ここまで届いた差分をそのまま残す。
   if (out.reply) $("reply").textContent = out.reply;
