@@ -15,8 +15,9 @@ import time
 from fastapi import FastAPI, HTTPException, Query, Request
 
 from curioquest.api.deps import API, AppComponents, cq, day_or_today
-from curioquest.api.schemas import TurnOut, VoiceOut
+from curioquest.api.schemas import TurnOut, VoiceOut, turn_out
 from curioquest.audio import AudioError, voice_from_character
+from curioquest.engine import TurnResult, match_candidate
 
 logger = logging.getLogger("curioquest.api.voice")
 
@@ -48,6 +49,7 @@ def add_voice_routes(app: FastAPI) -> None:
         request: Request,
         seconds_spent: int = Query(default=0, ge=0, le=3600),
         day: str | None = Query(default=None),
+        candidate_locked: bool = Query(default=False),
     ) -> VoiceOut:
         comp = cq(request)
         if comp.stt is None:
@@ -67,16 +69,19 @@ def add_voice_routes(app: FastAPI) -> None:
         stt_ms = _elapsed_ms(started)
 
         started = time.perf_counter()
-        result = comp.engine.handle_turn(
+        result = _candidate_locked_turn(
+            comp,
             session_id,
             text,
             seconds_spent=seconds_spent,
             day=day_or_today(day),
+            candidate_locked=candidate_locked,
         )
         engine_ms = _elapsed_ms(started)
 
         started = time.perf_counter()
-        out = _voice_out(comp, TurnOut.from_result(result), result.session.character_id)
+        turn = turn_out(result, candidates_enabled=comp.candidates_enabled)
+        out = _voice_out(comp, turn, result.session.character_id)
         tts_ms = _elapsed_ms(started)
 
         logger.info(
@@ -88,6 +93,41 @@ def add_voice_routes(app: FastAPI) -> None:
             out.voice_available,
         )
         return out
+
+
+def resolve_voice_transcript(
+    comp: AppComponents, transcript: str, candidate_locked: bool
+) -> tuple[str | None, str]:
+    """候補限定音声モードで STT 文字列を (候補 ID, エンジンへ渡す文字列) へ写す。
+
+    候補にぴったり当てはまるときだけ候補 ID を返す (08-voice-cache 13-2、Issue #7)。
+    当てはまらない音声は意図として扱わず、空文字にして Engine の聞き直しへ逃がす
+    （子どもの誤認識で対話を進めない）。モードが無効なら発話をそのまま通す。
+    """
+    if not (candidate_locked and comp.candidates_enabled):
+        return None, transcript
+    candidate = match_candidate(transcript)
+    if candidate is None:
+        return None, ""
+    return candidate.id, transcript
+
+
+def _candidate_locked_turn(
+    comp: AppComponents,
+    session_id: str,
+    text: str,
+    *,
+    seconds_spent: int,
+    day: str,
+    candidate_locked: bool,
+) -> TurnResult:
+    """候補限定音声モードで 1 ターン処理する (voice ストリームと共通の写像を使う)。"""
+    candidate_id, text = resolve_voice_transcript(comp, text, candidate_locked)
+    if candidate_id is not None:
+        return comp.engine.handle_candidate_turn(
+            session_id, candidate_id, seconds_spent=seconds_spent, day=day
+        )
+    return comp.engine.handle_turn(session_id, text, seconds_spent=seconds_spent, day=day)
 
 
 def _elapsed_ms(started: float) -> int:

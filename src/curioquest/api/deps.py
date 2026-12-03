@@ -20,7 +20,14 @@ from curioquest.config import Settings, settings_from_env
 from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
-from curioquest.engine import CANNED_REPLIES, DailyMissionPlanner, DialogueEngine, MissionPlanner
+from curioquest.domain.models import DialogueState
+from curioquest.engine import (
+    CANNED_REPLIES,
+    DailyMissionPlanner,
+    DialogueEngine,
+    MissionPlanner,
+    candidates_for_state,
+)
 from curioquest.llm.factory import (
     provider_from_settings,
     search_from_settings,
@@ -57,6 +64,8 @@ class AppComponents:
     structured: StructuredLLM | None = None
     search: WebSearchProvider | None = None
     db: Database | None = None
+    # 定型文対話モード (08-voice-cache 13-2)。False のあいだ API は候補を返さず自由入力のまま
+    candidates_enabled: bool = True
 
 
 def resolve_planner(components: AppComponents) -> MissionPlanner:
@@ -84,6 +93,7 @@ def build_components(settings: Settings | None = None) -> AppComponents:
     store = DataStore(db)
     family_id = seed_default_data(store)
     engine = DialogueEngine(store=store, llm=provider_from_settings(resolved))
+
     planner = DailyMissionPlanner(
         store=store,
         llm=engine.llm,
@@ -100,6 +110,7 @@ def build_components(settings: Settings | None = None) -> AppComponents:
         structured=structured_from_settings(resolved),
         search=search_from_settings(resolved),
         db=db,
+        candidates_enabled=resolved.voice_candidates_enabled,
     )
 
 
@@ -123,16 +134,20 @@ def build_audio(settings: Settings) -> tuple[SpeechToText, TextToSpeech]:
 
 
 def warm_voice_cache(components: AppComponents) -> int:
-    """定型応答の合成を済ませる（08-voice-cache 13-1、Issue #8）。
+    """定型応答と候補ラベルの合成を済ませる（08-voice-cache 13-1/13-3、Issue #7/#8）。
 
-    LLM を通らず決まる文言だけを対象にする。VOICEVOX が落ちていても起動を
-    止めないよう失敗は警告に変換して続行する。合成した件数を返す。
+    LLM を通らず決まる文言だけを対象にする。候補集合 × 対話状態の全パターンを
+    合成しておくので、ボタンを押した応答も必ずキャッシュ-hit する。VOICEVOX が
+    落ちていても起動を止めないよう失敗は警告に変換して続行する。合成した件数を返す。
     """
     tts = components.tts
     if not isinstance(tts, CachingTts):
         return 0
     voices = [voice_from_character(c) for c in components.store.list_characters()]
-    synthesized = tts.warm(list(CANNED_REPLIES), voices)
+    texts = list(CANNED_REPLIES)
+    for state in DialogueState:
+        texts.extend(candidate.label for candidate in candidates_for_state(state))
+    synthesized = tts.warm(texts, voices)
     logger.info(
         "TTS ウォームアップ完了: %d 件合成 (キャッシュヒット率 %.0f%%)",
         synthesized,

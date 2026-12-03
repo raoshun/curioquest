@@ -14,13 +14,14 @@ from curioquest.domain.models import (
     Character,
     Child,
     ConversationSummary,
+    DialogueState,
     Memory,
     Mission,
     MissionResult,
     Stamp,
     ThinkingRecord,
 )
-from curioquest.engine import TurnResult
+from curioquest.engine import DialogueCandidate, TurnResult, candidates_for_state
 
 
 class ChildCreate(BaseModel):
@@ -123,6 +124,39 @@ class MessageIn(BaseModel):
     text: str = ""
     seconds_spent: int = Field(default=0, ge=0, le=3600)
     day: str | None = None
+    # 定型文対話モード (08-voice-cache 13-2)。指定すると text を見ず候補 ID から意図を決める
+    candidate_id: str | None = None
+
+
+class CandidateOut(BaseModel):
+    """画面に出す 1 つの選択肢。UI は id だけをサーバーへ返す。"""
+
+    id: str
+    kind: str
+    label: str
+    phrases: list[str] = Field(default_factory=list)
+    intent: str | None = None
+
+    @classmethod
+    def from_candidate(cls, candidate: DialogueCandidate) -> CandidateOut:
+        return cls(
+            id=candidate.id,
+            kind=str(candidate.kind),
+            label=candidate.label,
+            phrases=list(candidate.phrases),
+            intent=str(candidate.intent) if candidate.intent is not None else None,
+        )
+
+
+def candidates_of(state: DialogueState) -> list[CandidateOut]:
+    """応答時点の対話状態に対する候補を応答とともに返す (Issue #7)。"""
+    return [CandidateOut.from_candidate(c) for c in candidates_for_state(state)]
+
+
+def turn_out(result: TurnResult, *, candidates_enabled: bool = True) -> TurnOut:
+    """TurnResult を応答時点の候補付き TurnOut へ変換する (Issue #7、08-voice-cache 13-2)。"""
+    candidates = candidates_of(result.session.state) if candidates_enabled else None
+    return TurnOut.from_result(result, candidates)
 
 
 class TurnOut(BaseModel):
@@ -140,9 +174,13 @@ class TurnOut(BaseModel):
     finished: bool
     stamps_awarded: list[str] = Field(default_factory=list)
     reset_needed: bool = False
+    # 定型文対話モードの候補。空なら自由入力のまま
+    candidates: list[CandidateOut] = Field(default_factory=list)
 
     @classmethod
-    def from_result(cls, result: TurnResult) -> TurnOut:
+    def from_result(
+        cls, result: TurnResult, candidates: list[CandidateOut] | None = None
+    ) -> TurnOut:
         session = result.session
         return cls(
             session_id=session.id,
@@ -157,6 +195,7 @@ class TurnOut(BaseModel):
             finished=not session.is_active,
             stamps_awarded=list(result.stamps_awarded),
             reset_needed=result.reset_needed,
+            candidates=candidates or [],
         )
 
 

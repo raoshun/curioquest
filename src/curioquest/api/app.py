@@ -43,6 +43,7 @@ from curioquest.api.schemas import (
     VoiceCacheOut,
     character_out,
 )
+from curioquest.api.schemas import turn_out as _turn_out
 from curioquest.api.security import (
     PIN_COOKIE,
     SESSION_TTL_SECONDS,
@@ -54,7 +55,7 @@ from curioquest.api.voice import add_voice_routes
 from curioquest.audio import CachingTts
 from curioquest.db.store import DataStore, NotFound
 from curioquest.domain.models import Child, MemoryType, Mission
-from curioquest.engine import DailyLimitExceeded, SessionClosed
+from curioquest.engine import DailyLimitExceeded, SessionClosed, UnknownCandidate
 from curioquest.llm import LLMError
 from curioquest.utils.dates import to_utc_day
 
@@ -178,6 +179,13 @@ def create_app(components: AppComponents, learn_environments: object | None = No
             },
         )
 
+    @app.exception_handler(UnknownCandidate)
+    def unknown_candidate_handler(_: Request, exc: UnknownCandidate) -> JSONResponse:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": f"この候補は現在つかえません: {exc.candidate_id}"},
+        )
+
     @app.exception_handler(SessionClosed)
     def session_closed_handler(_: Request, exc: SessionClosed) -> JSONResponse:
         return JSONResponse(
@@ -298,23 +306,33 @@ def create_app(components: AppComponents, learn_environments: object | None = No
             mission = _resolve_today_mission(comp, child, resolved_day)
         character_id = body.character_id or mission.character_id
         result = comp.engine.start_session(child.id, mission.id, character_id, day=resolved_day)
-        return TurnOut.from_result(result)
+        return _turn_out(result, candidates_enabled=comp.candidates_enabled)
 
     @app.post(f"{API}/sessions/{{session_id}}/message", response_model=TurnOut)
     def post_message(session_id: str, body: MessageIn, request: Request) -> TurnOut:
         comp = _cq(request)
-        result = comp.engine.handle_turn(
-            session_id,
-            body.text,
-            seconds_spent=body.seconds_spent,
-            day=_day_or_today(body.day),
-        )
-        return TurnOut.from_result(result)
+        if body.candidate_id is not None:
+            # 定型文対話モード: 意図は候補 ID から決める。text があっても使わない (Issue #7)
+            result = comp.engine.handle_candidate_turn(
+                session_id,
+                body.candidate_id,
+                seconds_spent=body.seconds_spent,
+                day=_day_or_today(body.day),
+            )
+        else:
+            result = comp.engine.handle_turn(
+                session_id,
+                body.text,
+                seconds_spent=body.seconds_spent,
+                day=_day_or_today(body.day),
+            )
+        return _turn_out(result, candidates_enabled=comp.candidates_enabled)
 
     @app.post(f"{API}/sessions/{{session_id}}/complete", response_model=TurnOut)
     def complete_session(session_id: str, request: Request) -> TurnOut:
-        result = _cq(request).engine.complete(session_id)
-        return TurnOut.from_result(result)
+        comp = _cq(request)
+        result = comp.engine.complete(session_id)
+        return _turn_out(result, candidates_enabled=comp.candidates_enabled)
 
     # ------------------------------------------------------------ 記録・保護者
 

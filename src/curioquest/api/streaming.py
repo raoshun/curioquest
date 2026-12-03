@@ -24,11 +24,11 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from curioquest.api.deps import API, AppComponents, cq, day_or_today
-from curioquest.api.schemas import MessageIn, TurnOut
-from curioquest.api.voice import _read_voice_body
+from curioquest.api.schemas import MessageIn, turn_out
+from curioquest.api.voice import _read_voice_body, resolve_voice_transcript
 from curioquest.audio import AudioError, CharacterVoice, voice_from_character
 from curioquest.db.store import NotFound
-from curioquest.engine.engine import DailyLimitExceeded, SessionClosed
+from curioquest.engine.engine import DailyLimitExceeded, SessionClosed, UnknownCandidate
 from curioquest.llm.base import LLMError
 from curioquest.utils.sentences import SentenceAssembler
 
@@ -64,6 +64,12 @@ def _error_event(exc: Exception) -> dict[str, Any]:
     """エンジン／永続化の例外を SSE の error イベントへ変換する。"""
     if isinstance(exc, NotFound):
         return {"type": "error", "detail": "セッションが見つかりません", "status": 404}
+    if isinstance(exc, UnknownCandidate):
+        return {
+            "type": "error",
+            "detail": f"この候補は現在つかえません: {exc.candidate_id}",
+            "status": 400,
+        }
     if isinstance(exc, (SessionClosed, DailyLimitExceeded)):
         return {"type": "error", "detail": str(exc), "status": 409}
     if isinstance(exc, LLMError):
@@ -89,6 +95,7 @@ def _stream_events(
     with_audio: bool,
     voice: CharacterVoice | None,
     extra_turn_fields: dict[str, Any] | None,
+    candidate_id: str | None = None,
 ) -> Iterator[str]:
     """エンジン実行を裏スレッドに置いたまま SSE 行を yield する。
 
@@ -129,10 +136,17 @@ def _stream_events(
                 submit_segment(segment)
 
     def run() -> None:
+        # 候補クリック (candidate_id) はキーワード判定を通さず、ID から意図を決める。
+        handle = (
+            comp.engine.handle_candidate_turn
+            if candidate_id is not None
+            else comp.engine.handle_turn
+        )
+        argument = candidate_id if candidate_id is not None else text
         try:
-            result = comp.engine.handle_turn(
+            result = handle(
                 session_id,
-                text,
+                argument,
                 seconds_spent=seconds_spent,
                 day=day,
                 on_delta=on_delta,
@@ -183,7 +197,7 @@ def _stream_events(
                     if isinstance(late, dict) and late.get("type") in ("audio", "audio_error"):
                         delivered += 1
                         yield _sse(late)
-                turn = TurnOut.from_result(item.result)
+                turn = turn_out(item.result, candidates_enabled=comp.candidates_enabled)
                 payload: dict[str, Any] = {"type": "turn", "turn": turn.model_dump(mode="json")}
                 if extra_turn_fields:
                     payload.update(extra_turn_fields)
@@ -213,6 +227,7 @@ def add_streaming_routes(app: FastAPI) -> None:
         *,
         with_audio: bool,
         extra_turn_fields: dict[str, Any] | None = None,
+        candidate_id: str | None = None,
     ) -> StreamingResponse:
         if with_audio and comp.tts is not None:
             character_id = comp.store.get_session(session_id).character_id
@@ -228,6 +243,7 @@ def add_streaming_routes(app: FastAPI) -> None:
             with_audio=with_audio,
             voice=voice,
             extra_turn_fields=extra_turn_fields,
+            candidate_id=candidate_id,
         )
         return StreamingResponse(generator, media_type="text/event-stream", headers=_STREAM_HEADERS)
 
@@ -247,6 +263,7 @@ def add_streaming_routes(app: FastAPI) -> None:
             body.seconds_spent,
             day_or_today(body.day),
             with_audio=False,
+            candidate_id=body.candidate_id,
         )
 
     @app.post(f"{API}/sessions/{{session_id}}/voice/stream")
@@ -255,6 +272,7 @@ def add_streaming_routes(app: FastAPI) -> None:
         request: Request,
         seconds_spent: int = Query(default=0, ge=0, le=3600),
         day: str | None = Query(default=None),
+        candidate_locked: bool = Query(default=False),
     ) -> StreamingResponse:
         comp = cq(request)
         if comp.stt is None:
@@ -271,12 +289,15 @@ def add_streaming_routes(app: FastAPI) -> None:
                 status_code=503,
                 detail=f"音声認識に失敗したため発話を処理できませんでした: {exc}",
             ) from exc
+        # 候補限定モードでは STT 発話を候補表で絞り、当てはまられば候補 ID で処理する。
+        candidate_id, text = resolve_voice_transcript(comp, transcript, candidate_locked)
         return stream_response(
             comp,
             session_id,
-            transcript,
+            text,
             seconds_spent,
             day_or_today(day),
             with_audio=True,
             extra_turn_fields={"transcript": transcript},
+            candidate_id=candidate_id,
         )
