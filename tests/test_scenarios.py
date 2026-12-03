@@ -11,6 +11,7 @@ from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.domain.models import DialogueState, MessageRole
 from curioquest.engine import DialogueEngine
+from curioquest.engine.engine import AckEvent, BeatEvent, EngineEvent, PhaseEvent
 from curioquest.engine.rules import SAFETY_REPLY, ChildIntent
 from curioquest.engine.scenarios import (
     CONTINUATION_DEST,
@@ -332,3 +333,33 @@ def test_continuation_off_when_structured_missing(store: DataStore) -> None:
     result = engine.handle_turn(session_id, "うん、やってみるよ")
     assert result.continuation == ()
     assert result.reply == "ふしぎだねえ。どうしてだと思う？"
+
+
+# ------------------------------------------------- 進行イベント (09-conversation-scenario 21-6)
+
+
+def test_scenario_turn_emits_ack_event(store: DataStore) -> None:
+    engine, session_id = start(store)
+    events: list[EngineEvent] = []
+    engine.handle_turn(session_id, SPACE_UTTERANCE, on_event=events.append)
+    assert events == [AckEvent(beat_id="ack", text=ACK_TEXT)]
+
+
+def test_continuation_emits_phase_and_beat_events(store: DataStore) -> None:
+    structured = FakeStructuredLLM(responses=[plan_response()])
+    engine, session_id = start(store, structured=structured)
+    events: list[EngineEvent] = []
+    drive_to_continuation(engine, session_id)
+
+    deltas: list[str] = []
+    engine.handle_turn(
+        session_id, "うん、やってみるよ", on_delta=deltas.append, on_event=events.append
+    )
+    played = [*CONTINUED, FOLLOW_UP]
+    assert events == [
+        PhaseEvent(phase="thinking"),
+        PhaseEvent(phase="streaming"),
+        *[BeatEvent(index=i, text=text) for i, text in enumerate(played)],
+    ]
+    # 文本は delta が運び、beat は境界だけ通知する (連結すると reply と一致)
+    assert deltas == played

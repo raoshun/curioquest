@@ -28,7 +28,15 @@ from curioquest.api.schemas import MessageIn, turn_out
 from curioquest.api.voice import _read_voice_body, resolve_voice_transcript
 from curioquest.audio import AudioError, CharacterVoice, voice_from_character
 from curioquest.db.store import NotFound
-from curioquest.engine.engine import DailyLimitExceeded, SessionClosed, UnknownCandidate
+from curioquest.engine.engine import (
+    AckEvent,
+    BeatEvent,
+    DailyLimitExceeded,
+    EngineEvent,
+    PhaseEvent,
+    SessionClosed,
+    UnknownCandidate,
+)
 from curioquest.llm.base import LLMError
 from curioquest.utils.sentences import SentenceAssembler
 
@@ -135,6 +143,16 @@ def _stream_events(
             for segment in assembler.feed(delta):
                 submit_segment(segment)
 
+    def on_event(event: EngineEvent) -> None:
+        # 再生時刻や生成状況を示す構造化事件 (21-6)。ことば自体は delta が運ぶので境界のみ送る。
+        if isinstance(event, AckEvent):
+            out.put({"type": "ack", "beat_id": event.beat_id, "text": event.text})
+        elif isinstance(event, BeatEvent):
+            out.put({"type": "beat", "index": event.index, "text": event.text})
+        else:
+            assert isinstance(event, PhaseEvent)
+            out.put({"type": "phase", "phase": event.phase})
+
     def run() -> None:
         # 候補クリック (candidate_id) はキーワード判定を通さず、ID から意図を決める。
         handle = (
@@ -150,6 +168,7 @@ def _stream_events(
                 seconds_spent=seconds_spent,
                 day=day,
                 on_delta=on_delta,
+                on_event=on_event,
             )
             if executor is not None:
                 for segment in assembler.flush():

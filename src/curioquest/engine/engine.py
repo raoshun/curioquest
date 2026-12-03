@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
-from typing import cast
+from typing import Literal, cast
 
 from pydantic import ValidationError
 
@@ -146,6 +146,32 @@ class TurnResult:
     continuation: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class AckEvent:
+    """定型文の受け止めを再生した事件（21-6）。"""
+
+    beat_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class BeatEvent:
+    """バックグラウンド生成の続きの 1 文を再生した事件（21-6）。"""
+
+    index: int
+    text: str
+
+
+@dataclass(frozen=True)
+class PhaseEvent:
+    """続きの生成状況が変わった事件。thinking: 生成中、streaming: 再生開始（21-6）。"""
+
+    phase: Literal["thinking", "streaming"]
+
+
+EngineEvent = AckEvent | BeatEvent | PhaseEvent
+
+
 @dataclass
 class _ContinuationJob:
     """CONTINUATION_DEST で作り、ゲート離れで生成して採用判定へ渡す依頼。"""
@@ -234,12 +260,14 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
     ) -> TurnResult:
         """子どもの発話 1 件を処理する。同一セッション内は直列化して実行する。
 
         on_delta を渡すと、応答文本のストリーム差分 (連結すると reply と一致) を
         処理中に順へ通知する。LLM ストリーミング非対応や固定応答の経路では
         応答全体を 1 差分として通知する。
+        on_event を渡すと、再生時刻や生成状況を示す構造化事件も通知する（21-6）。
         """
         holder: list[_ContinuationJob] = []
         result = self._run(
@@ -251,12 +279,13 @@ class DialogueEngine:
                 seconds_spent=seconds_spent,
                 day=day,
                 on_delta=emit,
+                on_event=on_event,
                 continuation=holder,
             ),
         )
         if holder:
             # 続きの生成はゲート離れで行い、採用判定だけをゲート内でする（21-5）。
-            result = self._resolve_continuation(holder[0], on_delta)
+            result = self._resolve_continuation(holder[0], on_delta, on_event)
         return result
 
     def handle_candidate_turn(
@@ -267,6 +296,7 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
         candidates: Iterable[DialogueCandidate] = DEFAULT_DIALOGUE_CANDIDATES,
     ) -> TurnResult:
         """定型文対話モードで候補 1 件を処理する（Issue #7、08-voice-cache 13-2）。
@@ -284,6 +314,7 @@ class DialogueEngine:
                 seconds_spent=seconds_spent,
                 day=day,
                 on_delta=emit,
+                on_event=on_event,
                 candidates=candidates,
             ),
         )
@@ -321,6 +352,7 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
         continuation: list[_ContinuationJob] | None = None,
     ) -> TurnResult:
         """状態遷移・記録・応答生成本体（セッション ゲート保持済みで呼ぶ）。"""
@@ -349,6 +381,7 @@ class DialogueEngine:
             seconds_spent=seconds_spent,
             day=day,
             on_delta=on_delta,
+            on_event=on_event,
             continuation=continuation,
         )
 
@@ -360,6 +393,7 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
         candidates: Iterable[DialogueCandidate] = DEFAULT_DIALOGUE_CANDIDATES,
     ) -> TurnResult:
         """候補 ID から意図を決めて処理する本体（セッション ゲート保持済みで呼ぶ）。"""
@@ -402,6 +436,7 @@ class DialogueEngine:
             seconds_spent=seconds_spent,
             day=day,
             on_delta=on_delta,
+            on_event=on_event,
         )
 
     def _dispatch(
@@ -416,6 +451,7 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
         continuation: list[_ContinuationJob] | None = None,
     ) -> TurnResult:
         """保存済みの 子ども発話に対する意図処理（自由入力と候補入力で共通）。
@@ -454,7 +490,7 @@ class DialogueEngine:
 
         if is_asking_for_help(intent):
             return self._hint_turn(session, child, mission, character, intent, on_delta)
-        scenario_result = self._scenario_turn(session, child, text, continuation)
+        scenario_result = self._scenario_turn(session, child, text, continuation, on_event)
         if scenario_result is not None:
             return scenario_result
         return self._normal_turn(session, child, mission, character, intent, on_delta)
@@ -467,6 +503,7 @@ class DialogueEngine:
         child: Child,
         text: str,
         continuation: list[_ContinuationJob] | None,
+        on_event: Callable[[EngineEvent], None] | None = None,
     ) -> TurnResult | None:
         """定型文シナリオで 1 ターンさばく。対象外なら None（通常ターンへ戻る）。
 
@@ -524,6 +561,8 @@ class DialogueEngine:
             session.id, child.id, MessageRole.ASSISTANT, beat.text, state=session.state
         )
         self._scenario_step[session.id] = (scenario.id, beat.id)
+        if on_event is not None:
+            on_event(AckEvent(beat_id=beat.id, text=beat.text))
         return TurnResult(
             session=session,
             reply=beat.text,
@@ -532,7 +571,10 @@ class DialogueEngine:
         )
 
     def _resolve_continuation(
-        self, job: _ContinuationJob, on_delta: Callable[[str], None] | None
+        self,
+        job: _ContinuationJob,
+        on_delta: Callable[[str], None] | None,
+        on_event: Callable[[EngineEvent], None] | None = None,
     ) -> TurnResult:
         """続きをゲート離れで生成し、採用判定だけゲート内でした結果を返す（21-5）。
 
@@ -540,6 +582,8 @@ class DialogueEngine:
         生成中に新しい子ども入力や状態変化があれば採用せず、何も再生しない。
         """
         structured = cast(StructuredLLM, self.structured)
+        if on_event is not None:
+            on_event(PhaseEvent(phase="thinking"))
         try:
             plan = structured.complete(
                 ContinuationPlan,
@@ -581,9 +625,13 @@ class DialogueEngine:
         if stale or not played:
             return TurnResult(session=session, reply="", intent=ChildIntent.NORMAL)
 
-        if on_delta is not None:
-            for text in played:
+        if on_event is not None:
+            on_event(PhaseEvent(phase="streaming"))
+        for index, text in enumerate(played):
+            if on_delta is not None:
                 on_delta(text)
+            if on_event is not None:
+                on_event(BeatEvent(index=index, text=text))
         return TurnResult(
             session=session,
             reply="".join(played),
