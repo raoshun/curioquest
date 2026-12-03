@@ -140,3 +140,11 @@ def detect_intent(text: str) -> ChildIntent:
 def is_asking_for_help(intent: ChildIntent) -> bool:
     """答え・ヒントを求めている意図なら True。"""
     return intent in (ChildIntent.ASK_ANSWER, ChildIntent.DONT_KNOW)
+
+
+def contains_dangerous_content(text: str) -> bool:
+    """未レビューの応答文言に危険語・禁止語が含まれるか検査する（09 21-5）。
+
+    入力は子ども向けの応答なので detect_intent と違い空文字判定はしない。
+    """
+    return any(keyword in text for keyword in _DANGEROUS_KEYWORDS)

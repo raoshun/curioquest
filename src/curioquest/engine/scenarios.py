@@ -20,10 +20,13 @@ from curioquest.engine.topics import TopicId
 
 __all__ = [
     "CONTINUATION_DEST",
+    "CONTINUATION_FALLBACK",
     "SCENARIOS",
     "SCENARIOS_BY_ID",
     "STAR_SCENARIO",
     "BeatKind",
+    "ContinuationBeat",
+    "ContinuationPlan",
     "Scenario",
     "ScenarioBeat",
     "ScenarioBranch",
@@ -32,8 +35,28 @@ __all__ = [
 ]
 
 # ビート表には持たない予約分岐先。ここへ着地したらシナリオは終了とし、
-# 続きは生成が埋める（21-5。Phase C 未実装の間は通常ターンへ戻る）。
+# 続きは生成が埋める（21-5）。
 CONTINUATION_DEST = "continuation"
+
+# 続き生成の危険語検査で打ち切ったときの汎用の問い返し（21-5）
+CONTINUATION_FALLBACK = "うーん、ちょっと言葉を変えよう。いま一番気になっていることは何？"
+
+
+class ContinuationBeat(BaseModel):
+    """続き生成の 1 ビート。未レビュー文言なので再生前に危険語検査を通す（21-5）。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str = Field(min_length=1)
+
+
+class ContinuationPlan(BaseModel):
+    """シナリオの続き。ビートのあと必ず子どもへ問い返す（21-5）。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    beats: list[ContinuationBeat] = Field(min_length=1, max_length=4)
+    follow_up: str = Field(min_length=1)
 
 
 class BeatKind(StrEnum):

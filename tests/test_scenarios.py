@@ -14,8 +14,10 @@ from curioquest.engine import DialogueEngine
 from curioquest.engine.rules import SAFETY_REPLY, ChildIntent
 from curioquest.engine.scenarios import (
     CONTINUATION_DEST,
+    CONTINUATION_FALLBACK,
     STAR_SCENARIO,
     BeatKind,
+    ContinuationPlan,
     Scenario,
     ScenarioBranch,
     ScenarioTurn,
@@ -23,6 +25,7 @@ from curioquest.engine.scenarios import (
 )
 from curioquest.engine.topics import TopicId
 from curioquest.llm.fake import FakeLLM
+from curioquest.llm.structured import FakeStructuredLLM
 
 ACK_TEXT = "よい問いだね!ほしのおはなし、いっしょに考えような。"
 QUESTION_TEXT = "ねるまえに空を見上げるでしょ？星って、どんなふうに光って見える？"
@@ -225,3 +228,107 @@ def _fake_result(store: DataStore, scenario: ScenarioTurn | None):
     result = engine.start_session(kid.id, "why_001", "professor")
     result.scenario = scenario
     return result
+
+
+# ---------------------------------------------------------- シナリオ続きの生成 (21-5)
+
+CONTINUED = [
+    "光って見えるのは、星の明かりが遠くまで届いているからみたいだね。",
+    "雲が高いと、もっとキラキラ見えるらしいよ。",
+]
+FOLLOW_UP = "どんな夜空で光って見えたか、思い出せる？"
+
+
+def drive_to_continuation(engine: DialogueEngine, session_id: str) -> None:
+    """STAR シナリオを進行させて CONTINUATION_DEST に着地させる。"""
+    first = engine.handle_turn(session_id, SPACE_UTTERANCE)
+    assert first.scenario is not None and first.scenario.beat_id == "ack"
+    second = engine.handle_turn(session_id, "キラキラって見えるよ")
+    assert second.scenario is not None and second.scenario.beat_id == "question-observe"
+
+
+def plan_response() -> dict[str, object]:
+    return {"beats": [{"text": text} for text in CONTINUED], "follow_up": FOLLOW_UP}
+
+
+def test_continuation_plays_and_persists_when_adopted(store: DataStore) -> None:
+    structured = FakeStructuredLLM(responses=[plan_response()])
+    engine, session_id = start(store, structured=structured)
+    drive_to_continuation(engine, session_id)
+
+    deltas: list[str] = []
+    result = engine.handle_turn(session_id, "うん、やってみるよ", on_delta=deltas.append)
+
+    played = [*CONTINUED, FOLLOW_UP]
+    assert result.continuation == tuple(played)
+    assert result.reply == "".join(played)
+    assert deltas == played  # 画面は 1 文ずつ追いかける
+    messages = engine.store.list_messages(session_id)
+    stored = [m.content for m in messages if m.role is MessageRole.ASSISTANT]
+    assert stored[-len(played) :] == played
+    assert structured.calls[0]["output_model"] is ContinuationPlan
+
+
+def test_continuation_discarded_when_child_spoke_during_generation(store: DataStore) -> None:
+    engine_ref: list[DialogueEngine] = []
+    inner: list[object] = []
+
+    class InterruptingStructured:
+        def complete(self, output_model, **kwargs):  # noqa: ANN001, ANN003
+            # 生成中にゲートは離れているので、内側のターンは成功して採用が無効になる
+            engine_ref[0].handle_turn(session_id, "あ、でもその前に聞きたいことあるよ")
+            inner.append(output_model.model_validate(plan_response()))
+            return inner[-1]
+
+    engine, session_id = start(
+        store, FakeLLM(responses=["ようこそ"]), structured=InterruptingStructured()
+    )
+    engine_ref.append(engine)
+    drive_to_continuation(engine, session_id)
+
+    result = engine.handle_turn(session_id, "うん、やってみるよ")
+    assert result.reply == ""
+    assert result.continuation == ()
+    stored = [m.content for m in engine.store.list_messages(session_id)]
+    assert all(text not in stored for text in [*CONTINUED, FOLLOW_UP])
+
+
+def test_continuation_truncated_at_dangerous_beat(store: DataStore) -> None:
+    plan = {
+        "beats": [
+            {"text": CONTINUED[0]},
+            {"text": "マッチで遊ぶと楽しいかもね。"},
+        ],
+        "follow_up": FOLLOW_UP,
+    }
+    structured = FakeStructuredLLM(responses=[plan])
+    engine, session_id = start(store, structured=structured)
+    drive_to_continuation(engine, session_id)
+
+    result = engine.handle_turn(session_id, "うん、やってみるよ")
+    # ヒットしたビート以降は再生せず汎用の問い返しに切り替える
+    assert result.continuation == (CONTINUED[0], CONTINUATION_FALLBACK)
+    stored = [m.content for m in engine.store.list_messages(session_id)]
+    assert "マッチで遊ぶと楽しいかもね。" not in stored
+    assert CONTINUATION_FALLBACK in stored
+
+
+def test_continuation_generation_failure_replies_nothing(store: DataStore) -> None:
+    structured = FakeStructuredLLM()  # 応答枯渇で LLMError
+    engine, session_id = start(store, structured=structured)
+    drive_to_continuation(engine, session_id)
+
+    result = engine.handle_turn(session_id, "うん、やってみるよ")
+    assert result.reply == ""
+    assert result.continuation == ()
+    assert session_id not in engine._scenario_step
+
+
+def test_continuation_off_when_structured_missing(store: DataStore) -> None:
+    llm = FakeLLM(responses=["ようこそ", "ふしぎだねえ。どうしてだと思う？"])
+    engine, session_id = start(store, llm)
+    drive_to_continuation(engine, session_id)
+    # structured なしは従来どおり通常ターンへ戻る (Phase B の挙動)
+    result = engine.handle_turn(session_id, "うん、やってみるよ")
+    assert result.continuation == ()
+    assert result.reply == "ふしぎだねえ。どうしてだと思う？"
