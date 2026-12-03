@@ -40,6 +40,13 @@ from curioquest.engine.rules import (
     detect_intent,
     is_asking_for_help,
 )
+from curioquest.engine.scenarios import (
+    CONTINUATION_DEST,
+    SCENARIOS_BY_ID,
+    ScenarioTurn,
+    match_scenario,
+)
+from curioquest.engine.topics import detect_topics
 from curioquest.llm.base import ChatMessage, LLMProvider, ThinkingEvaluation
 
 # 状態ごとの追加指示（キャラクターの人設プロンプトに付けて与える）
@@ -116,6 +123,7 @@ class TurnResult:
     evaluation: ThinkingEvaluation | None = None
     stamps_awarded: list[str] = field(default_factory=list)
     reset_needed: bool = False
+    scenario: ScenarioTurn | None = None
 
 
 @dataclass
@@ -131,8 +139,12 @@ class DialogueEngine:
     max_exploration_turns: int = 3
     max_hints: int = 3
     idle_timeout_seconds: float = 120.0
+    scenario_enabled: bool = False
     _clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _last_activity: dict[str, float] = field(default_factory=dict, repr=False)
+    # セッションごとのシナリオ再生位置 (scenario_id, 直近再生ビート)。
+    # 子どもの次の発話をこのビートの分岐表でさばく（09-conversation-scenario 21-2）。
+    _scenario_step: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False, init=False)
     # 同一セッションの並行リクエスト（スレッドプール実行）による状態遷移の
     # 多重実行を防ぐ。セッショングランユリのロックで、別セッションは並行まま。
     _session_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False, init=False)
@@ -285,6 +297,7 @@ class DialogueEngine:
             mission,
             character,
             detect_intent(text),
+            text=text,
             seconds_spent=seconds_spent,
             day=day,
             on_delta=on_delta,
@@ -349,11 +362,15 @@ class DialogueEngine:
         character: Character,
         intent: ChildIntent,
         *,
+        text: str = "",
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> TurnResult:
-        """保存済みの 子ども発話に対する意図処理（自由入力と候補入力で共通）。"""
+        """保存済みの 子ども発話に対する意図処理（自由入力と候補入力で共通）。
+
+        text は自由入力の原文。候補クリックでは空のまま渡り、シナリオ対象にならない。
+        """
         if intent is ChildIntent.DANGEROUS:
             # 安全優先の固定応答へ切り替える（02-features.md 7-1）。LLM は呼ばない。
             self.store.append_message(
@@ -386,7 +403,55 @@ class DialogueEngine:
 
         if is_asking_for_help(intent):
             return self._hint_turn(session, child, mission, character, intent, on_delta)
+        scenario_result = self._scenario_turn(session, child, text)
+        if scenario_result is not None:
+            return scenario_result
         return self._normal_turn(session, child, mission, character, intent, on_delta)
+
+    # -------------------------------------------------- 定型文シナリオ (21-2 / 21-4)
+
+    def _scenario_turn(
+        self, session: DialogueSession, child: Child, text: str
+    ) -> TurnResult | None:
+        """定型文シナリオで 1 ターンさばく。対象外なら None（通常ターンへ戻る）。
+
+        再生は LLM を呼ばず、レビュー済み定型文を子ども・保護者タイムラインへ
+        1 件追記するだけ。状態遷移・評価・スタンプは行わない（受け止め専用のため）。
+        """
+        if not self.scenario_enabled or not text.strip():
+            return None
+
+        step = self._scenario_step.get(session.id)
+        if step is not None:
+            scenario = SCENARIOS_BY_ID[step[0]]
+            beat = scenario.beats[step[1]]
+            if beat.next is None:
+                self._scenario_step.pop(session.id, None)
+                return None
+            match = detect_topics(text).primary
+            dest = beat.next.resolve(ChildIntent.NORMAL, match.topic if match else None)
+            if dest == CONTINUATION_DEST:
+                # ここから先は続き生成が埋める。Phase C 未実装の間は通常ターンへ戻す。
+                self._scenario_step.pop(session.id, None)
+                return None
+        else:
+            match = detect_topics(text).primary
+            scenario = match_scenario(match.topic, session.state) if match is not None else None
+            if scenario is None:
+                return None
+            dest = scenario.start_beat
+
+        beat = scenario.beats[dest]
+        self.store.append_message(
+            session.id, child.id, MessageRole.ASSISTANT, beat.text, state=session.state
+        )
+        self._scenario_step[session.id] = (scenario.id, beat.id)
+        return TurnResult(
+            session=session,
+            reply=beat.text,
+            intent=ChildIntent.NORMAL,
+            scenario=ScenarioTurn(scenario_id=scenario.id, beat_id=beat.id, kind=beat.kind),
+        )
 
     def maybe_idle(
         self,
@@ -568,6 +633,7 @@ class DialogueEngine:
             signals={"end_reason": str(end_reason), "child_turns": child_turns},
         )
         self._last_activity.pop(session.id, None)
+        self._scenario_step.pop(session.id, None)
         return TurnResult(session=updated, reply=final_reply)
 
     def _wrap(

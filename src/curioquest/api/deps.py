@@ -23,6 +23,7 @@ from curioquest.db.store import DataStore
 from curioquest.domain.models import DialogueState
 from curioquest.engine import (
     CANNED_REPLIES,
+    SCENARIOS,
     DailyMissionPlanner,
     DialogueEngine,
     MissionPlanner,
@@ -92,7 +93,11 @@ def build_components(settings: Settings | None = None) -> AppComponents:
     db.init_schema()
     store = DataStore(db)
     family_id = seed_default_data(store)
-    engine = DialogueEngine(store=store, llm=provider_from_settings(resolved))
+    engine = DialogueEngine(
+        store=store,
+        llm=provider_from_settings(resolved),
+        scenario_enabled=resolved.scenario_enabled,
+    )
 
     planner = DailyMissionPlanner(
         store=store,
@@ -145,6 +150,7 @@ def warm_voice_cache(components: AppComponents) -> int:
         return 0
     voices = [voice_from_character(c) for c in components.store.list_characters()]
     texts = list(CANNED_REPLIES)
+    texts.extend(beat.text for scenario in SCENARIOS for beat in scenario.beats.values())
     for state in DialogueState:
         texts.extend(candidate.label for candidate in candidates_for_state(state))
     synthesized = tts.warm(texts, voices)

@@ -30,6 +30,18 @@ from curioquest.engine.missions import (
     digest_index,
 )
 from curioquest.engine.rules import ChildIntent, detect_intent, is_asking_for_help
+from curioquest.engine.scenarios import (
+    CONTINUATION_DEST,
+    SCENARIOS,
+    SCENARIOS_BY_ID,
+    STAR_SCENARIO,
+    BeatKind,
+    Scenario,
+    ScenarioBeat,
+    ScenarioBranch,
+    ScenarioTurn,
+    match_scenario,
+)
 from curioquest.engine.topics import (
     TOPIC_KEYWORDS,
     TopicDetection,
@@ -40,9 +52,14 @@ from curioquest.engine.topics import (
 
 __all__ = [
     "CANNED_REPLIES",
+    "CONTINUATION_DEST",
     "DEFAULT_DIALOGUE_CANDIDATES",
     "GENERATED_ID_PREFIX",
+    "SCENARIOS",
+    "SCENARIOS_BY_ID",
+    "STAR_SCENARIO",
     "TOPIC_KEYWORDS",
+    "BeatKind",
     "CandidateKind",
     "ChildIntent",
     "DialogueCandidate",
@@ -51,6 +68,10 @@ __all__ = [
     "DailyMissionPlanner",
     "DialogueEngine",
     "MissionPlanner",
+    "Scenario",
+    "ScenarioBeat",
+    "ScenarioBranch",
+    "ScenarioTurn",
     "SessionClosed",
     "TopicDetection",
     "TopicId",
@@ -64,6 +85,7 @@ __all__ = [
     "digest_index",
     "is_asking_for_help",
     "match_candidate",
+    "match_scenario",
     "normalize",
     "resolve_intent",
 ]
