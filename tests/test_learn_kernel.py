@@ -78,6 +78,7 @@ def test_plt_show_never_warns(kernel: PythonKernel) -> None:
     assert "non-interactive" not in result.stdout
 
 
+@pytest.mark.skipif(importlib.util.find_spec("matplotlib") is None, reason="matplotlib がない")
 def test_japanese_plot_labels_do_not_warn(kernel: PythonKernel) -> None:
     # グラフのタイトルや凡例に日本語を書いても、フォント欠落警告で
     # 学習者の stderr が汚れないこと（レッスン 6 が依存している ）
