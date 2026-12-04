@@ -25,8 +25,10 @@ from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
 from curioquest.engine.engine import _SPEAK_FREELY_REPLY
+from curioquest.engine.scenarios import STAR_SCENARIO
 from curioquest.llm.base import LLMError
 from curioquest.llm.fake import FakeLLM
+from curioquest.llm.structured import FakeStructuredLLM
 
 DAY = (date.today() - timedelta(days=1)).isoformat()
 REPLY = "ぞうは 大きいね。どうして だと おもう？"
@@ -191,7 +193,7 @@ def test_stream_events_never_leak_internal_markers(stream_components: AppCompone
     session_id = open_session(client)
 
     resp = client.post(f"/api/sessions/{session_id}/voice/stream?day={DAY}", content=b"x")
-    allowed = {"delta", "audio", "audio_error", "turn", "error"}
+    allowed = {"delta", "audio", "audio_error", "turn", "error", "ack", "beat", "phase"}
     for ev in events(resp.text):
         assert ev["type"] in allowed
 
@@ -244,3 +246,76 @@ def test_voice_stream_resolves_candidate_from_transcript(stream_components: AppC
     assert resp.status_code == 200
     turn = next(e for e in events(resp.text) if e["type"] == "turn")["turn"]
     assert turn["reply"] == sess["reply"]  # 直前の応答の再生になり、LLM は走らない
+
+
+# --- 定型文シナリオの進行イベント (09-conversation-scenario 21-6) ----------------
+
+
+PLAN = {
+    "beats": [{"text": "ずーっと とおくにあるのかな。"}, {"text": "あついガスなら 光るかもね。"}],
+    "follow_up": "どんな ところが 気になった?",
+}
+SPACE_UTTERANCE = "となりのほしはどうして光るの？"
+
+
+@pytest.fixture()
+def scenario_stream_components() -> AppComponents:
+    db = Database.in_memory()
+    db.init_schema()
+    store = DataStore(db)
+    family_id = seed_default_data(store)
+    structured = FakeStructuredLLM(responses=[PLAN])
+    engine = DialogueEngine(
+        store=store,
+        llm=FakeLLM(default_response=REPLY),
+        scenario_enabled=True,
+        structured=structured,
+    )
+    return AppComponents(store=store, engine=engine, family_id=family_id)
+
+
+def post_text(client: TestClient, session_id: str, text: str) -> list[dict]:
+    resp = client.post(
+        f"/api/sessions/{session_id}/message/stream", json={"text": text, "day": DAY}
+    )
+    assert resp.status_code == 200
+    return events(resp.text)
+
+
+def test_stream_scenario_emits_ack_event(scenario_stream_components: AppComponents) -> None:
+    client = make_client(scenario_stream_components)
+    session_id = open_session(client)
+
+    evs = post_text(client, session_id, SPACE_UTTERANCE)
+    ack = next(e for e in evs if e["type"] == "ack")
+    assert ack["beat_id"] == "ack"
+    assert ack["text"] == STAR_SCENARIO.beats["ack"].text
+    turn = evs[-1]
+    assert turn["type"] == "turn"
+    assert turn["turn"]["scenario"]["beat_id"] == "ack"
+    # ack は turn より先に届き、文本は delta でも流れる (連結 == reply)
+    assert [e["type"] for e in evs].index("ack") < len(evs) - 1
+    assert "".join(e["text"] for e in evs if e["type"] == "delta") == ack["text"]
+
+
+def test_stream_continuation_emits_phase_and_beats(
+    scenario_stream_components: AppComponents,
+) -> None:
+    client = make_client(scenario_stream_components)
+    session_id = open_session(client)
+    post_text(client, session_id, SPACE_UTTERANCE)
+    post_text(client, session_id, "キラキラって見えるよ")
+
+    evs = post_text(client, session_id, "うん、やってみるよ")
+    assert [e["phase"] for e in evs if e["type"] == "phase"] == ["thinking", "streaming"]
+    beats = [e for e in evs if e["type"] == "beat"]
+    played = [PLAN["beats"][0]["text"], PLAN["beats"][1]["text"], PLAN["follow_up"]]
+    assert [b["index"] for b in beats] == list(range(len(played)))
+    assert [b["text"] for b in beats] == played
+    turn = evs[-1]
+    assert turn["type"] == "turn"
+    assert "".join(e["text"] for e in evs if e["type"] == "delta") == turn["turn"]["reply"]
+    assert "".join(played) == turn["turn"]["reply"]
+    # thinking は再生 (beat) より前に、streaming は最初の beat より前に届く
+    types = [e["type"] for e in evs]
+    assert types.index("phase") < types.index("beat")

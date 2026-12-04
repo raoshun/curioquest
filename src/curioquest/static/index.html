@@ -31,7 +31,14 @@
   .timebar { background: #f0e3cd; border-radius: 999px; height: 14px; overflow: hidden; margin: 0.4rem 0; }
   .timebar > div { background: #7bc96f; height: 100%; width: 0%; transition: width 0.4s; }
   .qa { min-height: 4rem; background: #fffdf6; border-radius: 12px; padding: 0.6rem; margin-top: 0.5rem; line-height: 1.6; }
-  .reply { background: #fff3d6; }
+  .reply { background: #fff3d6; transition: background-color 0.8s; }
+  /* 定型文の受け止めはちょっと別の色。次の入力で元に戻るときはゆっくり薄れる (09-conversation-scenario 21-6) */
+  .reply.canned { background: #dff0fb; }
+  /* 読み上げのあ間に「かんがうち」の玉がぴょこぴょこ動く。子どもは字を読めないので視覚で伝える */
+  #reply.thinking::after { content: "・ ・ ・"; color: #e59a2f; animation: thinking 1.2s infinite; }
+  @keyframes thinking { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+  /* 途中で聞き直しになった応答は薄く残す */
+  .reply.interrupted { opacity: 0.55; }
   .hidden { display: none; }
   .count { font-size: 2rem; font-weight: bold; margin-right: 0.4rem; }
   label { font-size: 0.9rem; }
@@ -309,6 +316,7 @@ let recording = false, recordedChunks = [], recordStart = 0, timerId = null, bus
 $("micBtn").addEventListener("click", () => (recording ? stopRecording() : startRecording()));
 async function startRecording() {
   stopPlayback();
+  interruptStream(); // 子どもが話しはじめたら、まだ届いていない返事より聞くことを優先する
   set("recStatus", "マイク じゅんび中…「とどける(許可)」を おしてね");
   try {
     audioCtx = audioCtx ?? new AudioContext();
@@ -377,12 +385,34 @@ function makeAudioQueue() {
     },
   };
 }
+// 進行中の SSE ストリーム。新しい入力や録音のはじまりでは古いストリームを中断し、子のはなしを優先する。
+let streamController = null;
+function interruptStream() {
+  if (streamController) {
+    streamController.abort();
+    $("reply").classList.add("interrupted"); // 途切れた応答は「ききなおした」こと視覚的に残す
+  }
+  $("reply").classList.remove("thinking");
+}
 async function streamTurn(url, opts, handlers) {
-  const res = await fetch(url, opts);
+  const ctrl = new AbortController();
+  streamController = ctrl;
+  // 前のターンの受け止め色・かんがうち・聞き直しマークはここでリセット。次が受け止めなら ack でまた付く。
+  $("reply").classList.remove("canned", "thinking", "interrupted");
+  const finish = () => { if (streamController === ctrl) streamController = null; };
+  let res;
+  try {
+    res = await fetch(url, { ...opts, signal: ctrl.signal });
+  } catch (err) {
+    finish();
+    if (err.name === "AbortError") return; // 子どもが先に話しはじめてやめた。エラーではない
+    throw err;
+  }
   if (!res.ok) {
     let d = res.statusText;
     try { d = (await res.json()).detail ?? d; } catch { /* ignore */ }
     set("turnStatus", `おくることができなかった: ${d}`);
+    finish();
     return;
   }
   const reader = res.body.getReader();
@@ -392,20 +422,29 @@ async function streamTurn(url, opts, handlers) {
     if (ev.type === "delta") { handlers.streamed += ev.text; $("reply").textContent = handlers.streamed; }
     else if (ev.type === "audio") handlers.audio?.enqueue(ev.data_b64);
     else if (ev.type === "audio_error") { /* この 1 文は音声なし。テキストと次の音声は続ける */ }
+    else if (ev.type === "ack") $("reply").classList.add("canned"); // 定型文でうなずいたしるし
+    else if (ev.type === "phase") $("reply").classList.toggle("thinking", ev.phase === "thinking");
+    // beat は区切りのしるし。ことば自体は delta ですでに載っているので描画は変えない
     else if (ev.type === "turn") renderTurn(ev.turn, handlers.words, ev.transcript, handlers.streamed);
     else if (ev.type === "error") set("turnStatus", `おこまったよ: ${ev.detail}`);
   };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf("\n\n")) >= 0) {
-      for (const line of buf.slice(0, idx).split("\n")) {
-        if (line.startsWith("data: ")) { try { onEvent(JSON.parse(line.slice(6))); } catch { /* ignore */ } }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        for (const line of buf.slice(0, idx).split("\n")) {
+          if (line.startsWith("data: ")) { try { onEvent(JSON.parse(line.slice(6))); } catch { /* ignore */ } }
+        }
+        buf = buf.slice(idx + 2);
       }
-      buf = buf.slice(idx + 2);
     }
+  } catch (err) {
+    if (err.name !== "AbortError") throw err; // 中断は正常系。読み取り途中でやんでも静かに戻る
+  } finally {
+    finish();
   }
 }
 async function postVoice(wav, seconds) {
@@ -484,6 +523,7 @@ async function sendCandidate(cand) {
 }
 
 function renderTurn(out, words, transcript, streamed) {
+  $("reply").classList.remove("thinking"); // ターン確定で「かんがうち」表示は終わり
   renderCandidates(out.finished ? null : out.candidates);
   if (out.thinking_summary) $("transcript").textContent = `きろく: ${out.thinking_summary}`;
   // ストリームが途中で切れて turn が届かなかったときは、ここまで届いた差分をそのまま残す。

@@ -21,7 +21,19 @@ from curioquest.domain.models import (
     Stamp,
     ThinkingRecord,
 )
-from curioquest.engine import DialogueCandidate, TurnResult, candidates_for_state
+from curioquest.engine import DialogueCandidate, ScenarioTurn, TurnResult, candidates_for_state
+
+
+class ScenarioOut(BaseModel):
+    """このターンで再生した定型文シナリオのビート。通常ターンなら None。"""
+
+    scenario_id: str
+    beat_id: str
+    kind: str
+
+    @classmethod
+    def from_turn(cls, turn: ScenarioTurn) -> ScenarioOut:
+        return cls(scenario_id=turn.scenario_id, beat_id=turn.beat_id, kind=str(turn.kind))
 
 
 class ChildCreate(BaseModel):
@@ -176,6 +188,8 @@ class TurnOut(BaseModel):
     reset_needed: bool = False
     # 定型文対話モードの候補。空なら自由入力のまま
     candidates: list[CandidateOut] = Field(default_factory=list)
+    # 定型文シナリオの再生情報 (09-conversation-scenario 21-6)。なければ None
+    scenario: ScenarioOut | None = None
 
     @classmethod
     def from_result(
@@ -196,6 +210,7 @@ class TurnOut(BaseModel):
             stamps_awarded=list(result.stamps_awarded),
             reset_needed=result.reset_needed,
             candidates=candidates or [],
+            scenario=ScenarioOut.from_turn(result.scenario) if result.scenario else None,
         )
 
 

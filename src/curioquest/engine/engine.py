@@ -13,6 +13,9 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Literal, cast
+
+from pydantic import ValidationError
 
 from curioquest.db.store import DataStore
 from curioquest.domain.models import (
@@ -37,10 +40,31 @@ from curioquest.engine.rules import (
     SHARED_IDEA_CONDITION,
     SIGNAL_TO_CRITERIA,
     ChildIntent,
+    contains_dangerous_content,
     detect_intent,
     is_asking_for_help,
 )
-from curioquest.llm.base import ChatMessage, LLMProvider, ThinkingEvaluation
+from curioquest.engine.scenarios import (
+    CONTINUATION_DEST,
+    CONTINUATION_FALLBACK,
+    SCENARIOS_BY_ID,
+    ContinuationPlan,
+    ScenarioTurn,
+    match_scenario,
+)
+from curioquest.engine.topics import detect_topics
+from curioquest.llm.base import ChatMessage, LLMError, LLMProvider, ThinkingEvaluation
+from curioquest.llm.structured import StructuredLLM
+
+# シナリオの続き生成専用システムプロンプト (09-conversation-scenario 21-5)。
+# キャラクター人設プロンプトに続けて、ContinuationPlan の形だけを要求する。
+_CONTINUATION_SYSTEM = (
+    "こどもとの会話の続きを組み立てる補助です。与える会話の続きとして、"
+    "キャラクターがこれから話す内容を ContinuationPlan で出力してください。"
+    "beats には 1 ビート 1 文の短いこども向け発話を 1〜4 個並べ、"
+    "follow_up には最後に必ず子どもへ問い返す 1 文を入れます。"
+    "安全で前向きな話題に限定し、危険なまねをさせたり怖がらせたりする文は書かないでください。"
+)
 
 # 状態ごとの追加指示（キャラクターの人設プロンプトに付けて与える）
 _STATE_INSTRUCTIONS: dict[DialogueState, str] = {
@@ -116,6 +140,48 @@ class TurnResult:
     evaluation: ThinkingEvaluation | None = None
     stamps_awarded: list[str] = field(default_factory=list)
     reset_needed: bool = False
+    scenario: ScenarioTurn | None = None
+    # シナリオ続きの生成で実際に再生した文 (09-conversation-scenario 21-5)。
+    # 采用されなければ空。
+    continuation: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AckEvent:
+    """定型文の受け止めを再生した事件（21-6）。"""
+
+    beat_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class BeatEvent:
+    """バックグラウンド生成の続きの 1 文を再生した事件（21-6）。"""
+
+    index: int
+    text: str
+
+
+@dataclass(frozen=True)
+class PhaseEvent:
+    """続きの生成状況が変わった事件。thinking: 生成中、streaming: 再生開始（21-6）。"""
+
+    phase: Literal["thinking", "streaming"]
+
+
+EngineEvent = AckEvent | BeatEvent | PhaseEvent
+
+
+@dataclass
+class _ContinuationJob:
+    """CONTINUATION_DEST で作り、ゲート離れで生成して採用判定へ渡す依頼。"""
+
+    session_id: str
+    child_id: str
+    system: str
+    history: str
+    input_seq: int
+    state: DialogueState
 
 
 @dataclass
@@ -131,8 +197,16 @@ class DialogueEngine:
     max_exploration_turns: int = 3
     max_hints: int = 3
     idle_timeout_seconds: float = 120.0
+    scenario_enabled: bool = False
+    # シナリオの続きを生成する構造化 LLM。None のあいだは通常ターンへ戻る（21-5）。
+    structured: StructuredLLM | None = None
     _clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _last_activity: dict[str, float] = field(default_factory=dict, repr=False)
+    # 子ども入力の通し番号。続き生成の採用時に新しい入力があったか見る（21-5）。
+    _input_seq: dict[str, int] = field(default_factory=dict, repr=False, init=False)
+    # セッションごとのシナリオ再生位置 (scenario_id, 直近再生ビート)。
+    # 子どもの次の発話をこのビートの分岐表でさばく（09-conversation-scenario 21-2）。
+    _scenario_step: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False, init=False)
     # 同一セッションの並行リクエスト（スレッドプール実行）による状態遷移の
     # 多重実行を防ぐ。セッショングランユリのロックで、別セッションは並行まま。
     _session_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False, init=False)
@@ -186,20 +260,33 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
     ) -> TurnResult:
         """子どもの発話 1 件を処理する。同一セッション内は直列化して実行する。
 
         on_delta を渡すと、応答文本のストリーム差分 (連結すると reply と一致) を
         処理中に順へ通知する。LLM ストリーミング非対応や固定応答の経路では
         応答全体を 1 差分として通知する。
+        on_event を渡すと、再生時刻や生成状況を示す構造化事件も通知する（21-6）。
         """
-        return self._run(
+        holder: list[_ContinuationJob] = []
+        result = self._run(
             session_id,
             on_delta,
             lambda emit: self._handle_turn_unlocked(
-                session_id, text, seconds_spent=seconds_spent, day=day, on_delta=emit
+                session_id,
+                text,
+                seconds_spent=seconds_spent,
+                day=day,
+                on_delta=emit,
+                on_event=on_event,
+                continuation=holder,
             ),
         )
+        if holder:
+            # 続きの生成はゲート離れで行い、採用判定だけをゲート内でする（21-5）。
+            result = self._resolve_continuation(holder[0], on_delta, on_event)
+        return result
 
     def handle_candidate_turn(
         self,
@@ -209,6 +296,7 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
         candidates: Iterable[DialogueCandidate] = DEFAULT_DIALOGUE_CANDIDATES,
     ) -> TurnResult:
         """定型文対話モードで候補 1 件を処理する（Issue #7、08-voice-cache 13-2）。
@@ -226,6 +314,7 @@ class DialogueEngine:
                 seconds_spent=seconds_spent,
                 day=day,
                 on_delta=emit,
+                on_event=on_event,
                 candidates=candidates,
             ),
         )
@@ -263,6 +352,8 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+        continuation: list[_ContinuationJob] | None = None,
     ) -> TurnResult:
         """状態遷移・記録・応答生成本体（セッション ゲート保持済みで呼ぶ）。"""
         session = self.store.get_session(session_id)
@@ -279,15 +370,19 @@ class DialogueEngine:
         mission = self.store.get_mission(session.mission_id)
         character = self.store.get_character(session.character_id)
         self.store.append_message(session.id, child.id, MessageRole.CHILD, text)
+        self._input_seq[session.id] = self._input_seq.get(session.id, 0) + 1
         return self._dispatch(
             session,
             child,
             mission,
             character,
             detect_intent(text),
+            text=text,
             seconds_spent=seconds_spent,
             day=day,
             on_delta=on_delta,
+            on_event=on_event,
+            continuation=continuation,
         )
 
     def _handle_candidate_unlocked(
@@ -298,6 +393,7 @@ class DialogueEngine:
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
         candidates: Iterable[DialogueCandidate] = DEFAULT_DIALOGUE_CANDIDATES,
     ) -> TurnResult:
         """候補 ID から意図を決めて処理する本体（セッション ゲート保持済みで呼ぶ）。"""
@@ -330,6 +426,7 @@ class DialogueEngine:
         mission = self.store.get_mission(session.mission_id)
         character = self.store.get_character(session.character_id)
         self.store.append_message(session.id, child.id, MessageRole.CHILD, candidate.label)
+        self._input_seq[session.id] = self._input_seq.get(session.id, 0) + 1
         return self._dispatch(
             session,
             child,
@@ -339,6 +436,7 @@ class DialogueEngine:
             seconds_spent=seconds_spent,
             day=day,
             on_delta=on_delta,
+            on_event=on_event,
         )
 
     def _dispatch(
@@ -349,11 +447,17 @@ class DialogueEngine:
         character: Character,
         intent: ChildIntent,
         *,
+        text: str = "",
         seconds_spent: int = 0,
         day: date | str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+        continuation: list[_ContinuationJob] | None = None,
     ) -> TurnResult:
-        """保存済みの 子ども発話に対する意図処理（自由入力と候補入力で共通）。"""
+        """保存済みの 子ども発話に対する意図処理（自由入力と候補入力で共通）。
+
+        text は自由入力の原文。候補クリックでは空のまま渡り、シナリオ対象にならない。
+        """
         if intent is ChildIntent.DANGEROUS:
             # 安全優先の固定応答へ切り替える（02-features.md 7-1）。LLM は呼ばない。
             self.store.append_message(
@@ -386,7 +490,154 @@ class DialogueEngine:
 
         if is_asking_for_help(intent):
             return self._hint_turn(session, child, mission, character, intent, on_delta)
+        scenario_result = self._scenario_turn(session, child, text, continuation, on_event)
+        if scenario_result is not None:
+            return scenario_result
         return self._normal_turn(session, child, mission, character, intent, on_delta)
+
+    # -------------------------------------------------- 定型文シナリオ (21-2 / 21-4)
+
+    def _scenario_turn(
+        self,
+        session: DialogueSession,
+        child: Child,
+        text: str,
+        continuation: list[_ContinuationJob] | None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+    ) -> TurnResult | None:
+        """定型文シナリオで 1 ターンさばく。対象外なら None（通常ターンへ戻る）。
+
+        再生は LLM を呼ばず、レビュー済み定型文を子ども・保護者タイムラインへ
+        1 件追記するだけ。状態遷移・評価・スタンプは行わない（受け止め専用のため）。
+        """
+        if not self.scenario_enabled or not text.strip():
+            return None
+
+        step = self._scenario_step.get(session.id)
+        if step is not None:
+            scenario = SCENARIOS_BY_ID[step[0]]
+            beat = scenario.beats[step[1]]
+            if beat.next is None:
+                self._scenario_step.pop(session.id, None)
+                return None
+            match = detect_topics(text).primary
+            dest = beat.next.resolve(ChildIntent.NORMAL, match.topic if match else None)
+            if dest == CONTINUATION_DEST:
+                # シナリオはここまで。続きはバックグラウンド生成に引き渡す（21-5）。
+                self._scenario_step.pop(session.id, None)
+                if self.structured is None or continuation is None:
+                    return None
+                mission = self.store.get_mission(session.mission_id)
+                character = self.store.get_character(session.character_id)
+                conversation = self._conversation_for(
+                    session, character, mission, child, session.state
+                )
+                history = "\n".join(
+                    f"{'こども' if m.role == 'user' else 'キャラクター'}: {m.content}"
+                    for m in conversation
+                    if m.role != "system"
+                )
+                continuation.append(
+                    _ContinuationJob(
+                        session_id=session.id,
+                        child_id=child.id,
+                        system=conversation[0].content,
+                        history=history,
+                        input_seq=self._input_seq.get(session.id, 0),
+                        state=session.state,
+                    )
+                )
+                # 再生すべき文はまだ無い。生成完了後に handle_turn が結果を差し替える。
+                return TurnResult(session=session, reply="", intent=ChildIntent.NORMAL)
+        else:
+            match = detect_topics(text).primary
+            scenario = match_scenario(match.topic, session.state) if match is not None else None
+            if scenario is None:
+                return None
+            dest = scenario.start_beat
+
+        beat = scenario.beats[dest]
+        self.store.append_message(
+            session.id, child.id, MessageRole.ASSISTANT, beat.text, state=session.state
+        )
+        self._scenario_step[session.id] = (scenario.id, beat.id)
+        if on_event is not None:
+            on_event(AckEvent(beat_id=beat.id, text=beat.text))
+        return TurnResult(
+            session=session,
+            reply=beat.text,
+            intent=ChildIntent.NORMAL,
+            scenario=ScenarioTurn(scenario_id=scenario.id, beat_id=beat.id, kind=beat.kind),
+        )
+
+    def _resolve_continuation(
+        self,
+        job: _ContinuationJob,
+        on_delta: Callable[[str], None] | None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+    ) -> TurnResult:
+        """続きをゲート離れで生成し、採用判定だけゲート内でした結果を返す（21-5）。
+
+        安全審査に引っかかったビート以降は再生せず汎用の問い返しに切り替える。
+        生成中に新しい子ども入力や状態変化があれば採用せず、何も再生しない。
+        """
+        structured = cast(StructuredLLM, self.structured)
+        if on_event is not None:
+            on_event(PhaseEvent(phase="thinking"))
+        try:
+            plan = structured.complete(
+                ContinuationPlan,
+                system=f"{job.system}\n\n{_CONTINUATION_SYSTEM}",
+                prompt=(
+                    "これまでの会話:\n"
+                    f"{job.history}\n\n"
+                    "上の会話の続きとして、キャラクターが次に話す文を考え、"
+                    "ContinuationPlan の形式で出力してください。"
+                ),
+                temperature=0.5,
+            )
+        except (LLMError, ValidationError):
+            plan = None
+
+        played: list[str] = []
+        if plan is not None:
+            texts = [beat.text.strip() for beat in plan.beats]
+            texts.append(plan.follow_up.strip())
+            for index, text in enumerate(texts):
+                if contains_dangerous_content(text):
+                    # ヒットしたビート以降は再生せず汎用の問い返しに切り替える
+                    played = texts[:index]
+                    played.append(CONTINUATION_FALLBACK)
+                    break
+            else:
+                played = texts
+
+        with self._gate(job.session_id):
+            session = self.store.get_session(job.session_id)
+            stale = (
+                self._input_seq.get(job.session_id, 0) != job.input_seq
+                or not session.is_active
+                or session.state is not job.state
+            )
+            if not stale:
+                for text in played:
+                    self.store.append_message(session.id, job.child_id, MessageRole.ASSISTANT, text)
+        if stale or not played:
+            return TurnResult(session=session, reply="", intent=ChildIntent.NORMAL)
+
+        if on_event is not None:
+            on_event(PhaseEvent(phase="streaming"))
+        for index, text in enumerate(played):
+            if on_delta is not None:
+                on_delta(text)
+            if on_event is not None:
+                on_event(BeatEvent(index=index, text=text))
+        return TurnResult(
+            session=session,
+            reply="".join(played),
+            intent=ChildIntent.NORMAL,
+            continuation=tuple(played),
+        )
 
     def maybe_idle(
         self,
@@ -568,6 +819,7 @@ class DialogueEngine:
             signals={"end_reason": str(end_reason), "child_turns": child_turns},
         )
         self._last_activity.pop(session.id, None)
+        self._scenario_step.pop(session.id, None)
         return TurnResult(session=updated, reply=final_reply)
 
     def _wrap(
