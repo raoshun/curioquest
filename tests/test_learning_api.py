@@ -6,6 +6,8 @@ kernel を起動するセル実行を含むが、セルはどれも軽いもの�
 
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -41,7 +43,10 @@ def test_learning_health(client: TestClient) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert set(body) == {"sklearn", "pandas", "matplotlib"}
-    assert body["sklearn"] is True  # learn extra 込みのテスト環境では入っている
+    # learn extra の有無に関係なく、インストール状況の正直な値を返すこと
+    assert body["sklearn"] == (importlib.util.find_spec("sklearn") is not None)
+    assert body["pandas"] == (importlib.util.find_spec("pandas") is not None)
+    assert body["matplotlib"] == (importlib.util.find_spec("matplotlib") is not None)
 
 
 def test_learning_curriculum(client: TestClient) -> None:
