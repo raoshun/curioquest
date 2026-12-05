@@ -379,3 +379,25 @@ def test_time_up_not_triggered_when_daily_limit_none(store: DataStore) -> None:
     turn = engine.handle_turn(result.session.id, "うみは かるい", seconds_spent=10_000)
     assert turn.session.end_reason is not MissionEndReason.TIME_UP
     assert not turn.reset_needed
+
+
+def _system_prompt_of(llm: FakeLLM) -> str:
+    generate_calls = [c for c in llm.calls if c["kind"] == "generate_response"]
+    return generate_calls[-1]["messages"][0].content
+
+
+def test_system_prompt_injects_level_after_addressee(store: DataStore) -> None:
+    """生年月日のある利用者では「話している相手」の直後に会話レベルの参考指示が入る。"""
+    llm = FakeLLM(responses=["イントロ"])
+    start(store, llm, child_kwargs={"birthday": "1985-06-01"})
+    lines = _system_prompt_of(llm).splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("話している相手"))
+    assert lines[at + 1] == "対象：大人。仕事や実生活の実例を挙げる。子ども向けの言い回しは避ける"
+    assert "優先" in lines[at + 2]
+
+
+def test_system_prompt_has_no_level_line_when_birthday_missing(store: DataStore) -> None:
+    llm = FakeLLM(responses=["イントロ"])
+    start(store, llm)
+    system = _system_prompt_of(llm)
+    assert "対象：" not in system

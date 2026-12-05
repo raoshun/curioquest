@@ -55,6 +55,7 @@ from curioquest.engine.scenarios import (
 from curioquest.engine.topics import detect_topics
 from curioquest.llm.base import ChatMessage, LLMError, LLMProvider, ThinkingEvaluation
 from curioquest.llm.structured import StructuredLLM
+from curioquest.utils.dates import conversation_level_from_birthday, conversation_level_reference
 
 # シナリオの続き生成専用システムプロンプト (09-conversation-scenario 21-5)。
 # キャラクター人設プロンプトに続けて、ContinuationPlan の形だけを要求する。
@@ -890,6 +891,13 @@ class DialogueEngine:
             f"いま考えてもらうミッション：{mission.title}",
             f"子どもへの問いかけ：{mission.initial_question}",
             f"話している相手：{child.nickname}さん",
+        ]
+        level_line = conversation_level_reference(
+            conversation_level_from_birthday(child.birthday, date.today())
+        )
+        if level_line is not None:
+            lines.append(level_line)
+        lines += [
             "",
             f"現在の対話状態：{state}。{_STATE_INSTRUCTIONS[state]}",
             "前の発言で示した状態には戻らず、上の現在の状態の指示だけ守ってください。",
