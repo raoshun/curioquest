@@ -18,8 +18,9 @@ CREATE TABLE IF NOT EXISTS children (
     favorite_topics    TEXT NOT NULL DEFAULT '[]', -- JSON 配列
     favorite_character TEXT,
     difficulty_profile TEXT NOT NULL DEFAULT '{}', -- JSON (領域別難易度)
-    daily_limit_minutes INTEGER NOT NULL DEFAULT 20,
-    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    daily_limit_minutes INTEGER NOT NULL DEFAULT 20, -- 0 は無制限 (10-adult-expansion 22-2)
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    user_type          TEXT NOT NULL DEFAULT 'child' -- child | adult (旧 DB には init_schema の移行で追加される)
 );
 
 CREATE TABLE IF NOT EXISTS characters (

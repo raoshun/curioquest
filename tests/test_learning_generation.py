@@ -18,7 +18,12 @@ from curioquest.db.database import Database
 from curioquest.db.seed import seed_default_data
 from curioquest.db.store import DataStore
 from curioquest.engine import DialogueEngine
-from curioquest.learn.advisor import AdvisorReply, AdvisorTurn, LearningAdvisor
+from curioquest.learn.advisor import (
+    AdvisorReply,
+    AdvisorTurn,
+    LearningAdvisor,
+    advisor_system_prompt,
+)
 from curioquest.learn.coursegen import (
     LESSON_ATTEMPTS,
     CourseGenerator,
@@ -687,3 +692,44 @@ def test_generator_gives_up_after_max_attempts() -> None:
     with pytest.raises(LessonValidationError, match="エラーが解消できませんでした"):
         CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
     assert len(attempts) == LESSON_ATTEMPTS
+
+
+def test_advisor_system_prompt_level_variants() -> None:
+    assert "対象：" not in advisor_system_prompt()
+    adult = advisor_system_prompt(conversation_level="adult")
+    assert "対象：大人" in adult
+    assert "優先" in adult
+    assert "対象：" not in advisor_system_prompt(conversation_level="unknown")
+
+
+def test_learning_api_advisor_injects_child_level() -> None:
+    structured = FakeStructuredLLM(
+        [
+            {"reply": "量子もつれだね", "ready": False},
+            {"reply": "続けてどう思う？", "ready": False},
+        ]
+    )
+    components = _database_components(structured)
+    kid = components.store.create_child(components.family_id, "おとな", birthday="1985-06-01")
+    client = TestClient(create_app(components))
+
+    client.post(
+        "/api/learning/advisor",
+        json={"messages": HISTORY, "child_id": kid.id},
+    )
+
+    assert "対象：大人" in str(structured.calls[-1]["system"])
+
+
+def test_learning_api_advisor_without_child_has_no_level() -> None:
+    structured = FakeStructuredLLM(
+        [
+            {"reply": "量子もつれだね", "ready": False},
+            {"reply": "続けてどう思う？", "ready": False},
+        ]
+    )
+    client = TestClient(create_app(_database_components(structured)))
+
+    client.post("/api/learning/advisor", json={"messages": HISTORY})
+
+    assert "対象：" not in str(structured.calls[-1]["system"])

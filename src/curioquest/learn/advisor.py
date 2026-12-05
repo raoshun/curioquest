@@ -19,6 +19,7 @@ from curioquest.search.agent_tools import (
     create_search_tools,
 )
 from curioquest.search.base import WebSearchProvider
+from curioquest.utils.dates import ConversationLevel, conversation_level_reference
 
 MAX_HISTORY_MESSAGES = 20
 
@@ -54,8 +55,13 @@ class AdvisorReply(BaseModel):
         return self
 
 
-def advisor_system_prompt(with_search: bool = False) -> str:
+def advisor_system_prompt(
+    with_search: bool = False, conversation_level: ConversationLevel | None = None
+) -> str:
     guidance = f"\n{SEARCH_SYSTEM_GUIDANCE}\n" if with_search else ""
+    # 会話レベルの参考指示 (10-adult-expansion 22-4)。unknown・未指定では行を足さない
+    level_ref = conversation_level_reference(conversation_level) if conversation_level else None
+    level_block = f"\n{level_ref}\n" if level_ref else ""
     return (
         "あなたは Python ライブラリの学習コースを作るカウンセラーです。"
         "日本語でやさしく、くだけた口調で話します。\n\n"
@@ -69,7 +75,7 @@ def advisor_system_prompt(with_search: bool = False) -> str:
         "と提案する reply を返す。その後さらに会話でシラバスを練り直してコースを作る流れになる。\n"
         "Python 以外の言語や、ライブラリ学習と程遠い要望には、無理にコース化せず正直に答える"
         "（その場合 ready は false のまま、reply で状況を説明する）。\n"
-        f"{guidance}"
+        f"{guidance}{level_block}"
         "\n"
         "出力は必ず次の形の JSON のみ。説明文を JSON の内外に書かない:\n"
         '{"reply": "ユーザーに表示する返信（日本語・1〜4文）",'
@@ -104,18 +110,28 @@ class LearningAdvisor:
         self._llm = llm
         self._search = search
 
-    def converse(self, history: Sequence[Mapping[str, str]]) -> AdvisorTurn:
+    def converse(
+        self,
+        history: Sequence[Mapping[str, str]],
+        conversation_level: ConversationLevel | None = None,
+    ) -> AdvisorTurn:
         tools = self._tools()
         output = self._llm.complete(
             AdvisorReply,
-            system=advisor_system_prompt(with_search=bool(tools)),
+            system=advisor_system_prompt(
+                with_search=bool(tools), conversation_level=conversation_level
+            ),
             prompt=self._transcript(history),
             temperature=0.4,
             tools=tools,
         )
         return self._to_turn(output)
 
-    def converse_stream(self, history: Sequence[Mapping[str, str]]) -> Iterator[StreamEvent]:
+    def converse_stream(
+        self,
+        history: Sequence[Mapping[str, str]],
+        conversation_level: ConversationLevel | None = None,
+    ) -> Iterator[StreamEvent]:
         """思考・返信の差分を yield し、最後に Completed(AdvisorTurn) を返す。
 
         ストリーミング経路の LLM プロトコルは関数ツール未対応のため、検索は
@@ -123,7 +139,7 @@ class LearningAdvisor:
         """
         raw = self._llm.complete_stream(  # type: ignore[attr-defined]
             AdvisorReply,
-            system=advisor_system_prompt(),
+            system=advisor_system_prompt(conversation_level=conversation_level),
             prompt=self._transcript(history),
             temperature=0.4,
         )

@@ -55,6 +55,7 @@ from curioquest.engine.scenarios import (
 from curioquest.engine.topics import detect_topics
 from curioquest.llm.base import ChatMessage, LLMError, LLMProvider, ThinkingEvaluation
 from curioquest.llm.structured import StructuredLLM
+from curioquest.utils.dates import conversation_level_from_birthday, conversation_level_reference
 
 # シナリオの続き生成専用システムプロンプト (09-conversation-scenario 21-5)。
 # キャラクター人設プロンプトに続けて、ContinuationPlan の形だけを要求する。
@@ -233,9 +234,13 @@ class DialogueEngine:
     ) -> TurnResult:
         """セッションを開始し、INTRO の導入応答を返す（02-features.md 7-2）。"""
         child = self.store.get_child(child_id)
-        limit_sec = child.daily_limit_minutes * 60
-        if self.store.get_used_seconds(child.id, day or date.today()) >= limit_sec:
-            raise DailyLimitExceeded(child.id, child.daily_limit_minutes)
+        # 日次上限が None (=無制限) の場合はチェック自体を行わない (10-adult-expansion 22-2)
+        limit_minutes = child.daily_limit_minutes
+        if (
+            limit_minutes is not None
+            and self.store.get_used_seconds(child.id, day or date.today()) >= limit_minutes * 60
+        ):
+            raise DailyLimitExceeded(child.id, limit_minutes)
 
         character = self.store.get_character(character_id)
         mission = self.store.get_mission(mission_id)
@@ -471,7 +476,7 @@ class DialogueEngine:
 
         if seconds_spent > 0:
             used = self.store.add_used_seconds(child.id, day or date.today(), seconds_spent)
-            if used >= child.daily_limit_minutes * 60:
+            if child.daily_limit_minutes is not None and used >= child.daily_limit_minutes * 60:
                 result = self._wrap(
                     self._finish(session, MissionEndReason.TIME_UP, _TIME_UP_REPLY), intent
                 )
@@ -886,6 +891,13 @@ class DialogueEngine:
             f"いま考えてもらうミッション：{mission.title}",
             f"子どもへの問いかけ：{mission.initial_question}",
             f"話している相手：{child.nickname}さん",
+        ]
+        level_line = conversation_level_reference(
+            conversation_level_from_birthday(child.birthday, date.today())
+        )
+        if level_line is not None:
+            lines.append(level_line)
+        lines += [
             "",
             f"現在の対話状態：{state}。{_STATE_INSTRUCTIONS[state]}",
             "前の発言で示した状態には戻らず、上の現在の状態の指示だけ守ってください。",

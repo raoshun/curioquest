@@ -28,6 +28,8 @@
   .status { color: #8a7a63; font-size: 0.9rem; min-height: 1.2em; }
   .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; }
   .chip { background: #f3e7d2; border-radius: 999px; padding: 0.35rem 0.8rem; font-size: 0.95rem; }
+  /* おとなは枠色で区別する (10-adult-expansion 22-5) */
+  .chip.adult { background: #e8e0f5; box-shadow: inset 0 0 0 2px #9575cd; }
   .timebar { background: #f0e3cd; border-radius: 999px; height: 14px; overflow: hidden; margin: 0.4rem 0; }
   .timebar > div { background: #7bc96f; height: 100%; width: 0%; transition: width 0.4s; }
   .qa { min-height: 4rem; background: #fffdf6; border-radius: 12px; padding: 0.6rem; margin-top: 0.5rem; line-height: 1.6; }
@@ -72,8 +74,12 @@
     <h2>こどもを とうろく</h2>
     <div class="pinbox">
       <label>nickname <input type="text" id="newName" maxlength="40" placeholder="ゆい"></label>
-      <label>たんじょうび (任意) <input type="date" id="newBirthday"></label>
-      <label>1日の つかえる じかん(分) <input type="number" id="newLimit" min="1" max="240" value="20"></label>
+      <label>たんじょうび (ひつず) <input type="date" id="newBirthday"></label>
+      <label>つかうひと <select id="newUserType">
+        <option value="child" selected>こども</option>
+        <option value="adult">おとな</option>
+      </select></label>
+      <label id="newLimitRow">1日の つかえる じかん(分) <input type="number" id="newLimit" min="1" max="240" value="20"></label>
       <div class="row">
         <button class="primary" id="newChildSave">きめる</button>
         <button id="newChildCancel">もどる</button>
@@ -87,10 +93,16 @@
       <h2 id="homeName" style="margin:0"></h2>
       <button id="switchBtn" class="small">こどもの こうかん</button>
     </div>
-    <div class="card" style="background:#fff8ec;margin-top:0.7rem">
+    <div class="card" id="missionCard" style="background:#fff8ec;margin-top:0.7rem">
       <h2>きょうの ミッション</h2>
       <p id="missionTitle" style="margin:0.2rem 0">よみこみ中…</p>
       <p class="status" id="missionQuestion"></p>
+    </div>
+    <!-- おとなプロフィールはミッションの代わりに Python がくしゅうの入口を表示する (10-adult-expansion 22-5) -->
+    <div class="card" id="learnCard" style="background:#eee9fa;margin-top:0.7rem" hidden>
+      <h2>Python がくしゅう</h2>
+      <p style="margin:0.2rem 0"><a id="learnLink" href="/learn">Python がくしゅう を はじめる</a></p>
+      <p class="status">ぜんじゅんを そろえない じこ しょうかいでも だいじょうぶ。わからなければ となえるだけで いいよ。</p>
     </div>
     <div class="card" style="background:#fff8ec">
       <h2>のこれる じかん</h2>
@@ -197,8 +209,9 @@ async function loadChildren() {
   }
   for (const k of kids) {
     const b = document.createElement("button");
-    b.className = "chip";
-    b.textContent = k.nickname;
+    const adult = k.user_type === "adult";
+    b.className = "chip" + (adult ? " adult" : "");
+    b.textContent = adult ? `${k.nickname}（おとな）` : k.nickname;
     b.addEventListener("click", () => selectChild(k.id));
     wrap.appendChild(b);
   }
@@ -212,7 +225,13 @@ async function selectChild(id) {
   $("childPickCard").hidden = true;
   $("newChildCardHidden").hidden = true;
   $("homeCard").hidden = false;
-  $("homeName").textContent = `${state.child.nickname} さん`;
+  const adult = state.child.user_type === "adult";
+  $("homeName").textContent = adult ? `${state.child.nickname} さん（おとな）` : `${state.child.nickname} さん`;
+  // おとなはミッション・スタンプを使わないので画面から外す (図鑑は現状ない) (10-adult-expansion 22-5)
+  $("missionCard").hidden = adult;
+  $("learnCard").hidden = !adult;
+  $("stampsBtn").hidden = adult;
+  $("learnLink").href = `/learn?child=${encodeURIComponent(id)}`;
   await refreshHome();
 }
 async function refreshHome() {
@@ -221,12 +240,19 @@ async function refreshHome() {
     const prog = await get(`/children/${state.childId}/progress`);
     $("missionTitle").textContent = prog.today_mission ? prog.today_mission.title : "きょうの ふつうの もんだいは まだだよ";
     $("missionQuestion").textContent = prog.today_mission ? prog.today_mission.initial_question : "";
-    const limitSec = prog.daily_limit_minutes * 60;
-    const remain = prog.remaining_seconds ?? 0;
-    const used = Math.min(100, limitSec ? (prog.used_seconds_today / limitSec) * 100 : 0);
-    $("timeFill").style.width = `${Math.max(0, Math.min(100, 100 - used))}%`;
-    $("timeText").textContent =
-      `けさから ${Math.floor(prog.used_seconds_today / 60)}ふん つかって / 一日 ${prog.daily_limit_minutes}ふんまで / のこれる ${Math.ceil(remain / 60)}ふん`;
+    if (prog.daily_limit_minutes === null) {
+      // 無制限 (10-adult-expansion 22-2)
+      $("timeFill").style.width = "100%";
+      $("timeText").textContent =
+        `けさから ${Math.floor(prog.used_seconds_today / 60)}ふん つかって / 一日 無制限`;
+    } else {
+      const limitSec = prog.daily_limit_minutes * 60;
+      const remain = prog.remaining_seconds ?? 0;
+      const used = Math.min(100, limitSec ? (prog.used_seconds_today / limitSec) * 100 : 0);
+      $("timeFill").style.width = `${Math.max(0, Math.min(100, 100 - used))}%`;
+      $("timeText").textContent =
+        `けさから ${Math.floor(prog.used_seconds_today / 60)}ふん つかって / 一日 ${prog.daily_limit_minutes}ふんまで / のこれる ${Math.ceil(remain / 60)}ふん`;
+    }
     set("homeStatus", prog.remaining_seconds === 0 ? "きょうの じかんを ぜんぶ つかっちゃったよ。あした また あそぼう!" : "");
     $("startBtn").disabled = prog.remaining_seconds === 0;
   } catch (err) { set("homeStatus", `きょうの ようす が とれなかった: ${err.message}`); }
@@ -234,12 +260,22 @@ async function refreshHome() {
 function setStatus(t) { const s = $("timeText"); if (s) s.title = t; }
 
 $("addChildBtn").addEventListener("click", () => { $("childPickCard").hidden = true; $("newChildCardHidden").hidden = false; });
+// おとなは一日の上限なし。入力欄を隠して null を送る (10-adult-expansion 22-2)
+function syncNewLimit() { $("newLimitRow").hidden = $("newUserType").value === "adult"; }
+$("newUserType").addEventListener("change", syncNewLimit);
+syncNewLimit();
 $("newChildCancel").addEventListener("click", () => { $("newChildCardHidden").hidden = true; $("childPickCard").hidden = false; });
 $("newChildSave").addEventListener("click", async () => {
   const nickname = $("newName").value.trim();
   if (!nickname) { set("newChildStatus", "なまえを いれてね"); return; }
-  const body = { nickname, daily_limit_minutes: Number($("newLimit").value) || 20 };
-  if ($("newBirthday").value) body.birthday = $("newBirthday").value;
+  if (!$("newBirthday").value) { set("newChildStatus", "たんじょうびを えらんでね"); return; }
+  const isAdult = $("newUserType").value === "adult";
+  const body = {
+    nickname,
+    birthday: $("newBirthday").value,
+    user_type: $("newUserType").value,
+    daily_limit_minutes: isAdult ? null : Number($("newLimit").value) || 20,
+  };
   try {
     const child = await post("/children", body);
     set("newChildStatus", `${child.nickname} さんを とうろくしたよ!`);

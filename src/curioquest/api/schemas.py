@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from curioquest.domain.models import (
     Character,
@@ -20,8 +20,20 @@ from curioquest.domain.models import (
     MissionResult,
     Stamp,
     ThinkingRecord,
+    UserType,
 )
 from curioquest.engine import DialogueCandidate, ScenarioTurn, TurnResult, candidates_for_state
+from curioquest.utils.dates import parse_birthday
+
+
+def _validated_birthday(value: str | None) -> str | None:
+    """生年月日の検証規則の唯一の実装 (10-adult-expansion 22-3)。
+
+    POST・PATCH で共有する。不正日付・未来日付は ValueError → 422。
+    """
+    if value is None:
+        return None
+    return parse_birthday(value).isoformat()
 
 
 class ScenarioOut(BaseModel):
@@ -37,24 +49,39 @@ class ScenarioOut(BaseModel):
 
 
 class ChildCreate(BaseModel):
-    """子どもの登録(保護者画面から)。「声でスタート」は 1 画面 1 タップで済むことを優先し、
-    ニックネーム以外すべて省略可能とする。"""
+    """子どもの登録(保護者画面から)。ニックネームと生年月日以外は省略可能とする。"""
 
     nickname: str = Field(min_length=1, max_length=40)
-    birthday: str | None = None
+    # 10-adult-expansion 22-3: 生年月日は必須。実在する過去の日付のみ許す
+    birthday: str = Field(..., description="'YYYY-MM-DD'。実在する過去の日付のみ")
     favorite_topics: list[str] = Field(default_factory=list)
     favorite_character: str | None = None
-    daily_limit_minutes: int = Field(default=20, ge=1, le=240)
+    daily_limit_minutes: int | None = Field(default=20, ge=1, le=240)
+    # None は無制限 (10-adult-expansion 22-2)
+    user_type: UserType = UserType.CHILD
+
+    @field_validator("birthday")
+    @classmethod
+    def _check_birthday(cls, value: str) -> str:
+        return _validated_birthday(value)  # pyright: ignore[reportReturnType] # 必須値なので None にならない
 
 
 class ChildPatch(BaseModel):
     """子どもの更新。変更する項目だけを渡す(PATCH 意味論)。"""
 
     nickname: str | None = Field(default=None, min_length=1, max_length=40)
+    # POST と同じ検証規則を適用する (10-adult-expansion 22-3)
     birthday: str | None = None
     favorite_topics: list[str] | None = None
     favorite_character: str | None = None
+    # 送信時に null の日は「無制限」へ変更する意味になる (未変更ならフィールド自体を送らない)
     daily_limit_minutes: int | None = Field(default=None, ge=1, le=240)
+    user_type: UserType | None = None
+
+    @field_validator("birthday")
+    @classmethod
+    def _check_birthday(cls, value: str | None) -> str | None:
+        return _validated_birthday(value)
 
 
 class ChildOut(BaseModel):
@@ -64,7 +91,8 @@ class ChildOut(BaseModel):
     birthday: str | None = None
     favorite_topics: list[str] = Field(default_factory=list)
     favorite_character: str | None = None
-    daily_limit_minutes: int
+    daily_limit_minutes: int | None  # None は無制限 (10-adult-expansion 22-2)
+    user_type: UserType = UserType.CHILD
 
     @classmethod
     def from_domain(cls, child: Child) -> ChildOut:
@@ -76,6 +104,7 @@ class ChildOut(BaseModel):
             favorite_topics=list(child.favorite_topics),
             favorite_character=child.favorite_character,
             daily_limit_minutes=child.daily_limit_minutes,
+            user_type=child.user_type,
         )
 
 
@@ -347,7 +376,7 @@ class ChildProgressOut(BaseModel):
     day: str
     today_mission: MissionOut | None = None
     used_seconds_today: int = 0
-    daily_limit_minutes: int = 0
+    daily_limit_minutes: int | None = None  # None は無制限 (10-adult-expansion 22-2)
     remaining_seconds: int | None = None
     missions_finished_today: int = 0
     missions_finished_total: int = 0
@@ -357,9 +386,12 @@ class ChildProgressOut(BaseModel):
 class DashboardChildOut(BaseModel):
     child_id: str
     nickname: str
+    # 一覧の「生年月日未登録」表示と年齢層あてはめに使う (10-adult-expansion 22-3)
+    birthday: str | None = None
+    user_type: UserType = UserType.CHILD
     today_mission_title: str | None = None
     used_seconds_today: int = 0
-    daily_limit_minutes: int = 0
+    daily_limit_minutes: int | None = None  # None は無制限 (10-adult-expansion 22-2)
     missions_finished_today: int = 0
     stamps_earned: int = 0
     interests: list[InterestOut] = Field(default_factory=list)

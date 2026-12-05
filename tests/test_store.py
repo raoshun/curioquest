@@ -17,6 +17,7 @@ from curioquest.domain.models import (
     MissionEndReason,
     MissionOutcome,
     ThinkingSignal,
+    UserType,
 )
 
 
@@ -311,3 +312,40 @@ def test_list_session_summaries_honours_limit(store: DataStore, family_id: str) 
 
     assert len(rows) == 2
     assert all(row.turn_count == 0 for row in rows)
+
+
+class TestChildUserTypeAndUnlimitedLimit:
+    """利用者種別と無制限の日次上限 (10-adult-expansion 22-2 / 22-3)。"""
+
+    def test_user_type_roundtrip(self, store: DataStore, family_id: str) -> None:
+        kid = store.create_child(family_id, "たろう")
+        adult = store.create_child(family_id, "おとうさん", user_type="adult")
+        assert kid.user_type is UserType.CHILD
+        assert store.get_child(adult.id).user_type is UserType.ADULT
+
+    def test_create_rejects_unknown_user_type(self, store: DataStore, family_id: str) -> None:
+        with pytest.raises(ValueError):
+            store.create_child(family_id, "にせもの", user_type="alien")
+
+    def test_daily_limit_none_stored_as_zero(self, store: DataStore, family_id: str) -> None:
+        kid = store.create_child(family_id, "むせいげん", daily_limit_minutes=None)
+        assert store.get_child(kid.id).daily_limit_minutes is None
+        # DB 側は NOT NULL を保ち、無制限は 0 で表現する
+        row = store.db.query_one("SELECT daily_limit_minutes FROM children WHERE id = ?", (kid.id,))
+        assert row is not None and row["daily_limit_minutes"] == 0
+
+    def test_update_user_type_and_limit(self, store: DataStore, family_id: str) -> None:
+        kid = store.create_child(family_id, "いちろう")
+        updated = store.update_child(
+            kid.id, {"user_type": UserType.ADULT, "daily_limit_minutes": None}
+        )
+        assert updated.user_type is UserType.ADULT
+        assert updated.daily_limit_minutes is None
+        again = store.update_child(kid.id, {"daily_limit_minutes": 30})
+        assert again.daily_limit_minutes == 30
+        assert again.user_type is UserType.ADULT
+
+    def test_update_rejects_unknown_user_type(self, store: DataStore, family_id: str) -> None:
+        kid = store.create_child(family_id, "じろう")
+        with pytest.raises(ValueError):
+            store.update_child(kid.id, {"user_type": "alien"})

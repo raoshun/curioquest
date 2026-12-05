@@ -69,7 +69,7 @@ def make_client(comp: AppComponents, **audio) -> TestClient:
 
 
 def open_session(client: TestClient) -> str:
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
     return sess["session_id"]
 
@@ -236,7 +236,7 @@ def test_voice_stream_resolves_candidate_from_transcript(stream_components: AppC
     stt, tts = FakeStt(texts=["もういちど"]), FakeTts()
     comp = replace(stream_components, stt=stt, tts=tts)
     client = TestClient(create_app(comp), raise_server_exceptions=False)
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
     resp = client.post(

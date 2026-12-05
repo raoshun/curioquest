@@ -142,6 +142,8 @@
 "use strict";
 // ---- 状態 ----
 const API = "/api/learning";
+// ?child=<id> で会話レベルの参考指示を出す対象利用者を指定する (10-adult-expansion 22-4)
+const learnChildId = new URLSearchParams(location.search).get("child");
 // 教材ごとにカーネルセッションを持つ (ライブラリ別の venv で動くため共有できない)。
 const SESSION_KEY_PREFIX = "curioquest.learn.session:";
 let course = null;          // カリキュラム (GET /curriculum)
@@ -345,7 +347,7 @@ document.getElementById("chatForm").addEventListener("submit", async (event) => 
       await streamSyllabusTurn(bubble);
     } else {
       const turn = await streamLearningTurn(API + "/advisor/stream",
-        { messages: advisorHistory.slice(-40) }, bubble);
+        { messages: advisorHistory.slice(-40), child_id: learnChildId }, bubble);
       bubble.settle(turn.reply);
       advisorHistory.push({ role: "assistant", content: turn.reply });
       advisorBrief = turn.ready ? turn.brief : null;

@@ -93,6 +93,13 @@ class Family:
     name: str
 
 
+class UserType(StrEnum):
+    """プロフィールの利用者種別 (10-adult-expansion 22-2)。"""
+
+    CHILD = "child"
+    ADULT = "adult"
+
+
 @dataclass
 class Child:
     id: str
@@ -102,8 +109,9 @@ class Child:
     favorite_topics: list[str] = field(default_factory=list)
     favorite_character: str | None = None
     difficulty_profile: dict[str, int] = field(default_factory=dict)
-    daily_limit_minutes: int = 20
+    daily_limit_minutes: int | None = 20  # None は無制限 (engine の上限チェックを素通りさせる)
     created_at: str | None = None
+    user_type: UserType = UserType.CHILD
 
 
 @dataclass

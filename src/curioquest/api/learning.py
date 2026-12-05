@@ -19,6 +19,7 @@ import logging
 import queue
 import threading
 from collections.abc import Iterator, Mapping
+from datetime import date
 from typing import Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
@@ -27,6 +28,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from curioquest.api.deps import API, AppComponents, cq
+from curioquest.db.store import NotFound
 from curioquest.learn import SKLEARN_COURSE, CellResult
 from curioquest.learn.advisor import LearningAdvisor
 from curioquest.learn.coursegen import (
@@ -46,6 +48,7 @@ from curioquest.learn.validator import KernelLessonValidator
 from curioquest.llm.base import LLMError
 from curioquest.llm.structured import Completed, ReplyDelta, StreamEvent, StructuredLLM
 from curioquest.search.base import WebSearchProvider
+from curioquest.utils.dates import ConversationLevel, conversation_level_from_birthday
 
 logger = logging.getLogger("curioquest.api.learning")
 
@@ -64,6 +67,8 @@ class ConversationMessage(BaseModel):
 
 class AdvisorIn(BaseModel):
     messages: list[ConversationMessage] = Field(max_length=40)
+    # 会話レベルの参考指示を出す対象利用者。未指定ならレベル指示なし (22-4)
+    child_id: str | None = None
 
 
 class SyllabusIn(BaseModel):
@@ -152,9 +157,12 @@ def add_learning_routes(
     async def learning_advisor(body: AdvisorIn, request: Request) -> dict:
         structured = _require_structured(request)
         history = [message.model_dump() for message in body.messages]
+        level = _advisor_level(request, body.child_id)
         try:
             turn = await run_in_threadpool(
-                LearningAdvisor(structured, cq(request).search).converse, history
+                LearningAdvisor(structured, cq(request).search).converse,
+                history,
+                level,
             )
         except LLMError as exc:
             logger.warning("学習アドバイザーの応答に失敗: %s", exc)
@@ -185,7 +193,8 @@ def add_learning_routes(
         """アドバイザー相談を SSE で 1 ターン。thinking/delta/turn を逐次配信する。"""
         structured = _require_streaming_structured(request)
         history = [message.model_dump() for message in body.messages]
-        events = LearningAdvisor(structured).converse_stream(history)
+        level = _advisor_level(request, body.child_id)
+        events = LearningAdvisor(structured).converse_stream(history, level)
         return _structured_stream_response(events, "アドバイザーの応答を作れませんでした")
 
     @app.post(f"{API}/learning/syllabus/stream")
@@ -296,6 +305,21 @@ def add_learning_routes(
     @app.delete(f"{API}/learning/sessions/{{session_id}}", status_code=204)
     def learning_session_delete(session_id: str, request: Request) -> None:
         sessions.delete(session_id)
+
+
+def _advisor_level(request: Request, child_id: str | None) -> ConversationLevel | None:
+    """advisor に渡す会話レベルを利用者の生年月日から求める (10-adult-expansion 22-4)。
+
+    利用者の指定がない・見つからない場合は None (レベル指示なしの従来動作)。
+    生年月日そのものは LLM へ渡さず、年代区分の参考指示だけを送る。
+    """
+    if not child_id:
+        return None
+    try:
+        child = cq(request).store.get_child(child_id)
+    except NotFound:
+        return None
+    return conversation_level_from_birthday(child.birthday, date.today())
 
 
 def _require_session(request: Request, session_id: str):
