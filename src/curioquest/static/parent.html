@@ -133,7 +133,7 @@
           <option value="adult">おとな</option>
         </select>
       </div>
-      <div>
+      <div id="newLimitRow">
         <label for="newLimit">1日の利用上限 (分)</label>
         <input id="newLimit" type="number" min="1" max="240" value="20">
       </div>
@@ -231,9 +231,10 @@ function conversationRows(list) {
 function childCard(c) {
   const el = document.createElement("div");
   el.className = "card";
-  const limitSec = Math.max(1, c.daily_limit_minutes * 60);
-  const pct = Math.min(100, Math.round((c.used_seconds_today / limitSec) * 100));
-  const over = c.used_seconds_today >= limitSec ? " over" : "";
+  const unlimited = c.daily_limit_minutes === null; // 無制限のこども (10-adult-expansion 22-1)
+  const limitSec = Math.max(1, (c.daily_limit_minutes ?? 0) * 60);
+  const pct = unlimited ? 100 : Math.min(100, Math.round((c.used_seconds_today / limitSec) * 100));
+  const over = !unlimited && c.used_seconds_today >= limitSec ? " over" : "";
   const min = Math.floor(c.used_seconds_today / 60);
   const interests = (c.interests || [])
     .map((i) => `<span class="chip">${esc(i.topic)} ×${i.count}</span>`)
@@ -263,7 +264,7 @@ function childCard(c) {
     <div class="grid">
       <div class="keynum"><div class="num">${c.missions_finished_today}</div><div class="lbl">きょうのクリア数</div></div>
       <div class="keynum"><div class="num">${c.stamps_earned}</div><div class="lbl">スタンプの数</div></div>
-      <div class="keynum"><div class="num">${min}<small>分</small></div><div class="lbl">きょう使った時間 / 上限 ${c.daily_limit_minutes}分</div></div>
+      <div class="keynum"><div class="num">${min}<small>分</small></div><div class="lbl">きょう使った時間 / 上限 ${unlimited ? "無制限" : `${c.daily_limit_minutes}分`}</div></div>
     </div>
     <div class="meter${over}"><div style="width:${pct}%"></div></div>
     <h3 style="font-size:0.95rem;margin:0.7rem 0 0.3rem">この子の興味</h3>
@@ -281,8 +282,8 @@ function childCard(c) {
     <div class="hidden" data-editform="${esc(c.child_id)}">
       <label>ニックネーム</label>
       <input type="text" maxlength="40" data-editnick="${esc(c.child_id)}" value="${esc(c.nickname)}">
-      <label>1日の利用上限(分)</label>
-      <input type="number" min="1" max="240" data-editlimit="${esc(c.child_id)}" value="${c.daily_limit_minutes}">
+      <label>1日の利用上限(分)<span style="font-weight:normal;font-size:0.85rem">(空欄にすると 無制限)</span></label>
+      <input type="number" min="1" max="240" data-editlimit="${esc(c.child_id)}" value="${c.daily_limit_minutes ?? ""}" placeholder="無制限">
       <label>生年月日${c.birthday ? "" : "(未登録・入力してください)"}</label>
       <input type="date" data-editbirthday="${esc(c.child_id)}" value="${esc(c.birthday || "")}">
       <div class="row" style="margin-top:0.4rem">
@@ -418,7 +419,8 @@ $("addChildBtn").addEventListener("click", async () => {
     nickname: $("newNickname").value.trim(),
     birthday: `${y}-${p2(mo)}-${p2(d)}`,
     user_type: $("newUserType").value,
-    daily_limit_minutes: Number($("newLimit").value || 20),
+    // おとなは一日の上限を設けない (10-adult-expansion 22-2)
+    daily_limit_minutes: $("newUserType").value === "adult" ? null : Number($("newLimit").value || 20),
   };
   if (topics.length) body.favorite_topics = topics;
   try {
@@ -431,6 +433,13 @@ $("addChildBtn").addEventListener("click", async () => {
     fail("addChildStatus")(err);
   }
 });
+
+// 大人を選ぶと一日の上限を設けないので、上限の入力欄を隠す (10-adult-expansion 22-2)
+(function syncNewLimitOnType() {
+  const sync = () => $("newLimitRow").classList.toggle("hidden", $("newUserType").value === "adult");
+  $("newUserType").addEventListener("change", sync);
+  sync();
+})();
 
 // 生年月日のセレクト (10-adult-expansion 22-3)。日の選択肢は年・月に応じて
 // 作り直すので、2 月 30 日のような実在しない日は選べない。
@@ -483,11 +492,11 @@ $("childCards").addEventListener("click", async (e) => {
   if (save) {
     const statusEl = document.querySelector(`[data-editstatus="${cssEscape(save)}"]`);
     const birthday = document.querySelector(`[data-editbirthday="${cssEscape(save)}"]`).value;
+    // 上限を空にした場合は明示的な null(=無制限) を送る。数値のときはそのまま (10-adult-expansion 22-1)
+    const limitRaw = document.querySelector(`[data-editlimit="${cssEscape(save)}"]`).value.trim();
     const patch = {
       nickname: document.querySelector(`[data-editnick="${cssEscape(save)}"]`).value.trim(),
-      daily_limit_minutes: Number(
-        document.querySelector(`[data-editlimit="${cssEscape(save)}"]`).value,
-      ),
+      daily_limit_minutes: limitRaw === "" ? null : Number(limitRaw),
     };
     // 空のときは「変更なし」。生年月日を消す操作は用意しない (10-adult-expansion 22-3)
     if (birthday) patch.birthday = birthday;
