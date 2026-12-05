@@ -72,7 +72,11 @@
     <h2>こどもを とうろく</h2>
     <div class="pinbox">
       <label>nickname <input type="text" id="newName" maxlength="40" placeholder="ゆい"></label>
-      <label>たんじょうび (任意) <input type="date" id="newBirthday"></label>
+      <label>たんじょうび (ひつず) <input type="date" id="newBirthday"></label>
+      <label>つかうひと <select id="newUserType">
+        <option value="child" selected>こども</option>
+        <option value="adult">おとな</option>
+      </select></label>
       <label>1日の つかえる じかん(分) <input type="number" id="newLimit" min="1" max="240" value="20"></label>
       <div class="row">
         <button class="primary" id="newChildSave">きめる</button>
@@ -238,8 +242,13 @@ $("newChildCancel").addEventListener("click", () => { $("newChildCardHidden").hi
 $("newChildSave").addEventListener("click", async () => {
   const nickname = $("newName").value.trim();
   if (!nickname) { set("newChildStatus", "なまえを いれてね"); return; }
-  const body = { nickname, daily_limit_minutes: Number($("newLimit").value) || 20 };
-  if ($("newBirthday").value) body.birthday = $("newBirthday").value;
+  if (!$("newBirthday").value) { set("newChildStatus", "たんじょうびを えらんでね"); return; }
+  const body = {
+    nickname,
+    birthday: $("newBirthday").value,
+    user_type: $("newUserType").value,
+    daily_limit_minutes: Number($("newLimit").value) || 20,
+  };
   try {
     const child = await post("/children", body);
     set("newChildStatus", `${child.nickname} さんを とうろくしたよ!`);

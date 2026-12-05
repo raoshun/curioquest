@@ -64,7 +64,9 @@ def test_delete_removes_wavs_only(client: TestClient, cache_dir: Path) -> None:
     _fill_cache(tts, ["すごいね！", "もういちど いって"])
     assert list(cache_dir.glob("*.wav"))
 
-    child = client.post("/api/children", json={"nickname": "テスト"}).json()
+    child = client.post(
+        "/api/children", json={"nickname": "テスト", "birthday": "2016-04-01"}
+    ).json()
     day = (date.today() - timedelta(days=1)).isoformat()
     conversation = client.post("/api/sessions", json={"child_id": child["id"], "day": day})
     assert conversation.status_code == 201

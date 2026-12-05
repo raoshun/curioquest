@@ -7,7 +7,7 @@ usage_daily などの台帳はサーバーローカル日付で持っている�
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 
 def to_utc_day(value: str | None) -> str | None:
@@ -22,3 +22,20 @@ def to_utc_day(value: str | None) -> str | None:
     except ValueError:
         return None
     return ts.astimezone().date().isoformat()
+
+
+def parse_birthday(value: str) -> date:
+    """生年月日 ('YYYY-MM-DD') を厳格に解釈する (10-adult-expansion 22-3)。
+
+    実在しない日付 (2 月 30 日など) と未来日付は ValueError。登録 (POST) と
+    更新 (PATCH) で共有する検証規則はこの 1 箇所だけである。
+    """
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("生年月日は YYYY-MM-DD の実在する日付で指定してください") from exc
+    if value != parsed.isoformat():  # strptime は "2016-4-1" を通すが、ゼロ埋め必須とする
+        raise ValueError("生年月日は YYYY-MM-DD の実在する日付で指定してください")
+    if parsed > date.today():
+        raise ValueError("生年月日に未来の日は指定できません")
+    return parsed

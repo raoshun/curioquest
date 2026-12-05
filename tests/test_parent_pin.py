@@ -38,7 +38,7 @@ def client(components: AppComponents) -> TestClient:
 
 
 def make_child(client: TestClient, nickname: str = "たろう") -> dict:
-    resp = client.post("/api/children", json={"nickname": nickname})
+    resp = client.post("/api/children", json={"nickname": nickname, "birthday": "2016-04-01"})
     assert resp.status_code == 201, resp.text
     return resp.json()
 
@@ -107,10 +107,11 @@ def test_children_writing_routes_gated(client: TestClient) -> None:
     setup_pin(client)
     # 設定直後はこの端末は認証済み。ログアウトすると書き込みは締まる
     client.post("/api/parent/pin/logout")
-    assert client.post("/api/children", json={"nickname": "はなこ"}).status_code == 401
+    resp = client.post("/api/children", json={"nickname": "はなこ", "birthday": "2016-04-01"})
+    assert resp.status_code == 401
 
     verify(client)
-    resp = client.post("/api/children", json={"nickname": "はなこ"})
+    resp = client.post("/api/children", json={"nickname": "はなこ", "birthday": "2016-04-01"})
     assert resp.status_code == 201, resp.text
     child_id = resp.json()["id"]
     assert client.patch(f"/api/children/{child_id}", json={"nickname": "うめ"}).status_code == 200

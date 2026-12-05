@@ -127,13 +127,22 @@
     <input id="newNickname" type="text" maxlength="40" placeholder="例: あお">
     <div class="row">
       <div>
+        <label for="newUserType">利用者種別</label>
+        <select id="newUserType">
+          <option value="child">こども</option>
+          <option value="adult">おとな</option>
+        </select>
+      </div>
+      <div>
         <label for="newLimit">1日の利用上限 (分)</label>
         <input id="newLimit" type="number" min="1" max="240" value="20">
       </div>
-      <div>
-        <label for="newBirthday">誕生日 (任意)</label>
-        <input id="newBirthday" type="date">
-      </div>
+    </div>
+    <label>生年月日 (必須)</label>
+    <div class="row">
+      <select id="newBirthYear" aria-label="生まれ年"></select>
+      <select id="newBirthMonth" aria-label="生まれ月"></select>
+      <select id="newBirthDay" aria-label="生まれの日"></select>
     </div>
     <label for="newTopics">好きなテーマ (任意・コンマ区切り)</label>
     <input id="newTopics" type="text" placeholder="例: じんりょく, どうぶつ">
@@ -194,6 +203,7 @@ const OUTCOME_LABELS = {
   idle: "途中で途切れた",
 };
 const endLabel = (v) => END_LABELS[v] || v || "記録なし";
+const USER_TYPE_LABELS = { child: "こども", adult: "おとな" };
 
 function localToday() {
   const d = new Date();
@@ -244,6 +254,11 @@ function childCard(c) {
     .join("");
   el.innerHTML = `
     <h2>${esc(c.nickname)} <span style="font-weight:normal;font-size:0.85rem;color:#67748c">(${c.child_id.slice(0, 8)})</span></h2>
+    <div class="chips">
+      <span class="chip">${esc(USER_TYPE_LABELS[c.user_type] || c.user_type)}</span>
+      ${c.birthday ? `<span class="chip">${esc(c.birthday)} うまれ</span>`
+                   : `<span class="chip" style="background:#fde8c8">生年月日未登録</span>`}
+    </div>
     <p>きょうの お題: <strong>${esc(c.today_mission_title || "まだ決めていないよ")}</strong></p>
     <div class="grid">
       <div class="keynum"><div class="num">${c.missions_finished_today}</div><div class="lbl">きょうのクリア数</div></div>
@@ -268,6 +283,8 @@ function childCard(c) {
       <input type="text" maxlength="40" data-editnick="${esc(c.child_id)}" value="${esc(c.nickname)}">
       <label>1日の利用上限(分)</label>
       <input type="number" min="1" max="240" data-editlimit="${esc(c.child_id)}" value="${c.daily_limit_minutes}">
+      <label>生年月日${c.birthday ? "" : "(未登録・入力してください)"}</label>
+      <input type="date" data-editbirthday="${esc(c.child_id)}" value="${esc(c.birthday || "")}">
       <div class="row" style="margin-top:0.4rem">
         <button class="primary" data-save="${esc(c.child_id)}">保存する</button>
       </div>
@@ -389,23 +406,57 @@ $("addChildBtn").addEventListener("click", async () => {
     .split(/[,、]/)
     .map((s) => s.trim())
     .filter(Boolean);
+  const y = $("newBirthYear").value;
+  const mo = $("newBirthMonth").value;
+  const d = $("newBirthDay").value;
+  if (!y || !mo || !d) {
+    fail("addChildStatus")(new Error("生年月日を年・月・日の順に選んでください"));
+    return;
+  }
+  const p2 = (n) => String(n).padStart(2, "0");
   const body = {
     nickname: $("newNickname").value.trim(),
+    birthday: `${y}-${p2(mo)}-${p2(d)}`,
+    user_type: $("newUserType").value,
     daily_limit_minutes: Number($("newLimit").value || 20),
   };
   if (topics.length) body.favorite_topics = topics;
-  if ($("newBirthday").value) body.birthday = $("newBirthday").value;
   try {
     await req("POST", `${API}/children`, body);
     $("newNickname").value = "";
     $("newTopics").value = "";
-    $("newBirthday").value = "";
     ok("addChildStatus", "追加しました。下に新しい子のカードが加わりました");
     await loadDash();
   } catch (err) {
     fail("addChildStatus")(err);
   }
 });
+
+// 生年月日のセレクト (10-adult-expansion 22-3)。日の選択肢は年・月に応じて
+// 作り直すので、2 月 30 日のような実在しない日は選べない。
+(function fillBirthSelects() {
+  const thisYear = new Date().getFullYear();
+  $("newBirthYear").innerHTML =
+    '<option value="">年</option>' +
+    Array.from({ length: thisYear - 1920 + 1 }, (_, i) => `<option>${thisYear - i}</option>`).join("");
+  $("newBirthMonth").innerHTML =
+    '<option value="">月</option>' +
+    Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("");
+  const fillDays = () => {
+    const y = Number($("newBirthYear").value);
+    const mo = Number($("newBirthMonth").value);
+    const max = y && mo ? new Date(y, mo, 0).getDate() : 31;
+    const day = $("newBirthDay");
+    const cur = Number(day.value);
+    day.innerHTML =
+      '<option value="">日</option>' +
+      Array.from({ length: max }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("");
+    if (cur && cur <= max) day.value = String(cur);
+  };
+  $("newBirthYear").addEventListener("change", fillDays);
+  $("newBirthMonth").addEventListener("change", fillDays);
+  fillDays();
+})();
 
 // 子どもカードの中のボタンはまとめて処理する(再描画で要素が入れ替わるため)
 $("childCards").addEventListener("click", async (e) => {
@@ -431,13 +482,17 @@ $("childCards").addEventListener("click", async (e) => {
   }
   if (save) {
     const statusEl = document.querySelector(`[data-editstatus="${cssEscape(save)}"]`);
+    const birthday = document.querySelector(`[data-editbirthday="${cssEscape(save)}"]`).value;
+    const patch = {
+      nickname: document.querySelector(`[data-editnick="${cssEscape(save)}"]`).value.trim(),
+      daily_limit_minutes: Number(
+        document.querySelector(`[data-editlimit="${cssEscape(save)}"]`).value,
+      ),
+    };
+    // 空のときは「変更なし」。生年月日を消す操作は用意しない (10-adult-expansion 22-3)
+    if (birthday) patch.birthday = birthday;
     try {
-      await req("PATCH", `${API}/children/${encodeURIComponent(save)}`, {
-        nickname: document.querySelector(`[data-editnick="${cssEscape(save)}"]`).value.trim(),
-        daily_limit_minutes: Number(
-          document.querySelector(`[data-editlimit="${cssEscape(save)}"]`).value,
-        ),
-      });
+      await req("PATCH", `${API}/children/${encodeURIComponent(save)}`, patch);
       if (statusEl) {
         statusEl.classList.remove("error");
         statusEl.textContent = "保存しました";

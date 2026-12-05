@@ -72,7 +72,7 @@ def child_message_count(store: DataStore, child_id: str) -> int:
 def test_voice_round_trip_returns_synthesized_wav(voice_components: AppComponents) -> None:
     stt, tts = FakeStt(texts=["ぞうがすき"]), FakeTts()
     client = make_client(voice_components, stt=stt, tts=tts)
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
     resp = client.post(
@@ -94,7 +94,7 @@ def test_voice_round_trip_returns_synthesized_wav(voice_components: AppComponent
 
 def test_voice_recognition_failure_does_not_run_turn(voice_components: AppComponents) -> None:
     client = make_client(voice_components, stt=BoomStt(), tts=FakeTts())
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
     resp = client.post(
@@ -110,7 +110,7 @@ def test_voice_recognition_failure_does_not_run_turn(voice_components: AppCompon
 
 def test_voice_synthesis_failure_falls_back_to_text(voice_components: AppComponents) -> None:
     client = make_client(voice_components, stt=FakeStt(texts=["くじらについて"]), tts=BoomTts())
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
     resp = client.post(
@@ -130,7 +130,7 @@ def test_voice_synthesis_failure_falls_back_to_text(voice_components: AppCompone
 def test_voice_without_audio_services(voice_components: AppComponents) -> None:
     # 認識が未登録なら入力不能で 503、合成だけ未登録ならテキストを返す
     no_stt = make_client(voice_components, tts=FakeTts())
-    child = no_stt.post("/api/children", json={"nickname": "はな"}).json()
+    child = no_stt.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = no_stt.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
     url = f"/api/sessions/{sess['session_id']}/voice"
 
@@ -139,7 +139,9 @@ def test_voice_without_audio_services(voice_components: AppComponents) -> None:
     assert resp.json()["detail"] == "この設定では音声を入力できません"
 
     only_tts_missing = make_client(voice_components, stt=FakeStt(texts=["Test"]), tts=None)
-    child = only_tts_missing.post("/api/children", json={"nickname": "はな"}).json()
+    child = only_tts_missing.post(
+        "/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}
+    ).json()
     sess = only_tts_missing.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
     resp = only_tts_missing.post(
         f"/api/sessions/{sess['session_id']}/voice?day={DAY}", content=b"x"
@@ -154,7 +156,7 @@ def test_voice_without_audio_services(voice_components: AppComponents) -> None:
 def test_voice_session_errors_and_validation(voice_components: AppComponents) -> None:
     stt = FakeStt(default_text="Test")
     client = make_client(voice_components, stt=stt, tts=FakeTts())
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
     url = f"/api/sessions/{sess['session_id']}/voice"
 
@@ -174,7 +176,7 @@ def test_voice_session_errors_and_validation(voice_components: AppComponents) ->
 def test_voice_empty_transcript_asks_again(voice_components: AppComponents) -> None:
     """認識結果が空ならエンジンの聞き直し経路へ乗り、テキストで応答する。"""
     client = make_client(voice_components, stt=FakeStt(default_text=""), tts=FakeTts())
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
     resp = client.post(f"/api/sessions/{sess['session_id']}/voice?day={DAY}", content=b"x")
     assert resp.status_code == 200
@@ -182,7 +184,7 @@ def test_voice_empty_transcript_asks_again(voice_components: AppComponents) -> N
 
 
 def _start_session(client) -> tuple[str, str]:
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
     return child["id"], sess["session_id"]
 
@@ -246,7 +248,7 @@ def test_voice_turn_logs_stage_latency(
 ) -> None:
     # 段階A計測: 認識→ターン→合成 の各区間 ms と音声合成可否を 1 行で残す
     client = make_client(voice_components, stt=FakeStt(texts=["ぞうがすき"]), tts=FakeTts())
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
     with caplog.at_level("INFO", logger="curioquest.api.voice"):
@@ -263,7 +265,7 @@ def test_voice_recognition_failure_logs_stage(
     voice_components: AppComponents, caplog: pytest.LogCaptureFixture
 ) -> None:
     client = make_client(voice_components, stt=BoomStt(), tts=FakeTts())
-    child = client.post("/api/children", json={"nickname": "はな"}).json()
+    child = client.post("/api/children", json={"nickname": "はな", "birthday": "2016-04-01"}).json()
     sess = client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
     with caplog.at_level("INFO", logger="curioquest.api.voice"):
@@ -278,7 +280,9 @@ def test_voice_recognition_failure_logs_stage(
 
 
 def start_session(client: TestClient) -> dict:
-    child = client.post("/api/children", json={"nickname": "ことり"}).json()
+    child = client.post(
+        "/api/children", json={"nickname": "ことり", "birthday": "2016-04-01"}
+    ).json()
     return client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
 

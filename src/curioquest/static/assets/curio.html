@@ -78,7 +78,7 @@ $("startBtn").addEventListener("click", async () => {
   busy = true; refreshButtons();
   try {
     set("metaStatus", "こどもを登録しています…");
-    const child = await api("/api/children", { method: "POST", body: JSON.stringify({ nickname: "Web検証" }) });
+    const child = await api("/api/children", { method: "POST", body: JSON.stringify({ nickname: "Web検証", birthday: "2016-04-01" }) });
     childId = child.id;
     set("metaStatus", "こどもを作成しました。今日のセッションを開始します…（この環境では 30〜90 秒かかります。このままお待ちください）");
     session = await api("/api/sessions", { method: "POST", body: JSON.stringify({ child_id: childId }) });

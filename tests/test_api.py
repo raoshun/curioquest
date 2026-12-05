@@ -61,7 +61,7 @@ def client(voice_components: AppComponents) -> TestClient:
 
 
 def make_child(client: TestClient, nickname: str = "たろう") -> dict:
-    resp = client.post("/api/children", json={"nickname": nickname})
+    resp = client.post("/api/children", json={"nickname": nickname, "birthday": "2016-04-01"})
     assert resp.status_code == 201
     return resp.json()
 
@@ -102,9 +102,9 @@ def test_children_crud_round_trip(client: TestClient) -> None:
 
 def test_post_child_validation(client: TestClient) -> None:
     assert client.post("/api/children", json={"nickname": ""}).status_code == 422
-    bad = {"nickname": "x", "daily_limit_minutes": 0}
+    bad = {"nickname": "x", "birthday": "2016-04-01", "daily_limit_minutes": 0}
     assert client.post("/api/children", json=bad).status_code == 422
-    bad = {"nickname": "x", "daily_limit_minutes": 241}
+    bad = {"nickname": "x", "birthday": "2016-04-01", "daily_limit_minutes": 241}
     assert client.post("/api/children", json=bad).status_code == 422
 
 
@@ -515,7 +515,9 @@ def test_dashboard_shows_what_parent_wants_to_know(
 
 
 def open_session(client: TestClient) -> dict:
-    child = client.post("/api/children", json={"nickname": "ことり"}).json()
+    child = client.post(
+        "/api/children", json={"nickname": "ことり", "birthday": "2016-04-01"}
+    ).json()
     return client.post("/api/sessions", json={"child_id": child["id"], "day": DAY}).json()
 
 
@@ -583,7 +585,12 @@ def test_candidates_hidden_when_mode_disabled(voice_components: AppComponents) -
 def test_post_child_user_type_and_unlimited_limit(client: TestClient) -> None:
     resp = client.post(
         "/api/children",
-        json={"nickname": "おとうさん", "user_type": "adult", "daily_limit_minutes": None},
+        json={
+            "nickname": "おとうさん",
+            "birthday": "1985-06-01",
+            "user_type": "adult",
+            "daily_limit_minutes": None,
+        },
     )
     assert resp.status_code == 201
     body = resp.json()
@@ -595,14 +602,17 @@ def test_post_child_user_type_and_unlimited_limit(client: TestClient) -> None:
 
 
 def test_post_child_default_user_type_is_child(client: TestClient) -> None:
-    resp = client.post("/api/children", json={"nickname": "たろう"})
+    resp = client.post("/api/children", json={"nickname": "たろう", "birthday": "2016-04-01"})
     assert resp.status_code == 201
     assert resp.json()["user_type"] == "child"
     assert resp.json()["daily_limit_minutes"] == 20
 
 
 def test_post_child_invalid_user_type_is_422(client: TestClient) -> None:
-    resp = client.post("/api/children", json={"nickname": "たろう", "user_type": "alien"})
+    resp = client.post(
+        "/api/children",
+        json={"nickname": "たろう", "birthday": "2016-04-01", "user_type": "alien"},
+    )
     assert resp.status_code == 422
 
 
@@ -626,3 +636,40 @@ def test_session_allowed_when_daily_limit_unlimited(
     voice_components.store.add_used_seconds(child_id, DAY, 10 * 3600)
     resp = client.post("/api/sessions", json={"child_id": child_id, "day": DAY})
     assert resp.status_code == 201
+
+
+# --- 生年月日の必須化 (10-adult-expansion 22-3) ----------------------------------------
+
+
+def test_post_child_requires_birthday(client: TestClient) -> None:
+    resp = client.post("/api/children", json={"nickname": "たろう"})
+    assert resp.status_code == 422
+
+
+def test_post_child_rejects_nonexistent_or_future_birthday(client: TestClient) -> None:
+    for value in ("2016-02-30", "2016-13-01", "not-a-date", "2099-01-01"):
+        resp = client.post("/api/children", json={"nickname": "たろう", "birthday": value})
+        assert resp.status_code == 422, value
+
+
+def test_post_child_echoes_birthday(client: TestClient) -> None:
+    resp = client.post("/api/children", json={"nickname": "たろう", "birthday": "2016-04-01"})
+    assert resp.status_code == 201
+    assert resp.json()["birthday"] == "2016-04-01"
+
+
+def test_patch_child_birthday_validation(client: TestClient) -> None:
+    child = make_child(client)
+    resp = client.patch(f"/api/children/{child['id']}", json={"birthday": "2015-11-03"})
+    assert resp.status_code == 200
+    assert resp.json()["birthday"] == "2015-11-03"
+    for value in ("2016-02-30", "2099-01-01"):
+        resp = client.patch(f"/api/children/{child['id']}", json={"birthday": value})
+        assert resp.status_code == 422, value
+
+
+def test_parent_dashboard_marks_birthday_and_user_type(client: TestClient) -> None:
+    make_child(client)
+    row = client.get("/api/parent/dashboard").json()["children"][0]
+    assert row["birthday"] == "2016-04-01"
+    assert row["user_type"] == "child"

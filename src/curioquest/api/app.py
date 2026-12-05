@@ -461,6 +461,8 @@ def create_app(components: AppComponents, learn_environments: object | None = No
                 DashboardChildOut(
                     child_id=child.id,
                     nickname=child.nickname,
+                    birthday=child.birthday,
+                    user_type=child.user_type,
                     today_mission_title=(
                         progress.today_mission.title if progress.today_mission else None
                     ),
