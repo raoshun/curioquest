@@ -62,6 +62,7 @@ AIは正解を提示することを主目的とせず、問いかけやヒント
 - [ ] Phase 5（家庭内実運用）→ [docs/design/06-roadmap.md](docs/design/06-roadmap.md) 参照
   - [x] SQLite 自動バックアップ（`curioquest-backup` サイドカー。日次 gzip・世代ローテート・整合性チェック付き復元）
   - [x] ウェブ検索（任意。既定 off。`curioquest-search-mcp` で MCP サーバーとしても起動）
+- [ ] Phase 6（大人向け拡大）→ [docs/design/10-adult-expansion.md](docs/design/10-adult-expansion.md) に実装設計
 
 ## ウェブ検索（任意・既定 off）
 
