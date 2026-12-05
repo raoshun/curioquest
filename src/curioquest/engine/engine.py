@@ -233,9 +233,13 @@ class DialogueEngine:
     ) -> TurnResult:
         """セッションを開始し、INTRO の導入応答を返す（02-features.md 7-2）。"""
         child = self.store.get_child(child_id)
-        limit_sec = child.daily_limit_minutes * 60
-        if self.store.get_used_seconds(child.id, day or date.today()) >= limit_sec:
-            raise DailyLimitExceeded(child.id, child.daily_limit_minutes)
+        # 日次上限が None (=無制限) の場合はチェック自体を行わない (10-adult-expansion 22-2)
+        limit_minutes = child.daily_limit_minutes
+        if (
+            limit_minutes is not None
+            and self.store.get_used_seconds(child.id, day or date.today()) >= limit_minutes * 60
+        ):
+            raise DailyLimitExceeded(child.id, limit_minutes)
 
         character = self.store.get_character(character_id)
         mission = self.store.get_mission(mission_id)
@@ -471,7 +475,7 @@ class DialogueEngine:
 
         if seconds_spent > 0:
             used = self.store.add_used_seconds(child.id, day or date.today(), seconds_spent)
-            if used >= child.daily_limit_minutes * 60:
+            if child.daily_limit_minutes is not None and used >= child.daily_limit_minutes * 60:
                 result = self._wrap(
                     self._finish(session, MissionEndReason.TIME_UP, _TIME_UP_REPLY), intent
                 )

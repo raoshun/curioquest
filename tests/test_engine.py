@@ -363,3 +363,19 @@ def test_handle_turn_without_on_delta_uses_blocking_path(store: DataStore) -> No
     assert turn.reply == "ふつうの こたえ"
     kinds = [c["kind"] for c in llm.calls]
     assert kinds == ["generate_response", "generate_response", "evaluate_thinking"]
+
+
+def test_start_session_allowed_when_daily_limit_none(store: DataStore) -> None:
+    kid = store.create_child("family_home", "むせいげん", daily_limit_minutes=None)
+    store.add_used_seconds(kid.id, date.today(), 10 * 3600)
+    engine = make_engine(store)
+    result = engine.start_session(kid.id, "why_001", "professor")
+    assert result.session.is_active
+
+
+def test_time_up_not_triggered_when_daily_limit_none(store: DataStore) -> None:
+    llm = FakeLLM(responses=["i", "なるほど"])
+    _kid, engine, result = start(store, llm, child_kwargs={"daily_limit_minutes": None})
+    turn = engine.handle_turn(result.session.id, "うみは かるい", seconds_spent=10_000)
+    assert turn.session.end_reason is not MissionEndReason.TIME_UP
+    assert not turn.reset_needed

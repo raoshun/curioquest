@@ -43,6 +43,9 @@
 - 大人の日次利用上限は「設定しないこともできる」（3-2 の表）。
   `daily_limit_minutes` を `int | None` に広げ、None は無制限として
   `engine` の上限チェックを素通りさせる。子どもの既定は現行どおり 20 分。
+  DB 側は `INTEGER NOT NULL` を保ち、無制限はセンチネル値 0 で保存する
+  （NOT NULL を外すためのテーブル再構築は多数の外部キーに波及するため避ける）。
+  store 層の読み書きで 0 と None を互変換し、API には None のまま出す。
 
 マイグレーションは `Database.init_schema()` に冪等な列追加処理を仕込む。
 現行の schema.sql は `CREATE TABLE IF NOT EXISTS` のみなので、既存 DB では

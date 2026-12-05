@@ -578,3 +578,51 @@ def test_candidates_hidden_when_mode_disabled(voice_components: AppComponents) -
     )
     sess = open_session(client)
     assert sess["candidates"] == []  # モード無効なら候補を出さない
+
+
+def test_post_child_user_type_and_unlimited_limit(client: TestClient) -> None:
+    resp = client.post(
+        "/api/children",
+        json={"nickname": "おとうさん", "user_type": "adult", "daily_limit_minutes": None},
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["user_type"] == "adult"
+    assert body["daily_limit_minutes"] is None
+    progress = client.get(f"/api/children/{body['id']}/progress").json()
+    assert progress["daily_limit_minutes"] is None
+    assert progress["remaining_seconds"] is None
+
+
+def test_post_child_default_user_type_is_child(client: TestClient) -> None:
+    resp = client.post("/api/children", json={"nickname": "たろう"})
+    assert resp.status_code == 201
+    assert resp.json()["user_type"] == "child"
+    assert resp.json()["daily_limit_minutes"] == 20
+
+
+def test_post_child_invalid_user_type_is_422(client: TestClient) -> None:
+    resp = client.post("/api/children", json={"nickname": "たろう", "user_type": "alien"})
+    assert resp.status_code == 422
+
+
+def test_patch_child_to_unlimited_and_adult(client: TestClient) -> None:
+    child = make_child(client)
+    resp = client.patch(
+        f"/api/children/{child['id']}",
+        json={"daily_limit_minutes": None, "user_type": "adult"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["daily_limit_minutes"] is None
+    assert resp.json()["user_type"] == "adult"
+
+
+def test_session_allowed_when_daily_limit_unlimited(
+    client: TestClient, voice_components: AppComponents
+) -> None:
+    child_id = voice_components.store.create_child(
+        voice_components.family_id, "おかあさん", daily_limit_minutes=None
+    ).id
+    voice_components.store.add_used_seconds(child_id, DAY, 10 * 3600)
+    resp = client.post("/api/sessions", json={"child_id": child_id, "day": DAY})
+    assert resp.status_code == 201

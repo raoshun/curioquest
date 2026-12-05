@@ -20,6 +20,7 @@ from curioquest.domain.models import (
     MissionResult,
     Stamp,
     ThinkingRecord,
+    UserType,
 )
 from curioquest.engine import DialogueCandidate, ScenarioTurn, TurnResult, candidates_for_state
 
@@ -44,7 +45,9 @@ class ChildCreate(BaseModel):
     birthday: str | None = None
     favorite_topics: list[str] = Field(default_factory=list)
     favorite_character: str | None = None
-    daily_limit_minutes: int = Field(default=20, ge=1, le=240)
+    daily_limit_minutes: int | None = Field(default=20, ge=1, le=240)
+    # None は無制限 (10-adult-expansion 22-2)
+    user_type: UserType = UserType.CHILD
 
 
 class ChildPatch(BaseModel):
@@ -54,7 +57,9 @@ class ChildPatch(BaseModel):
     birthday: str | None = None
     favorite_topics: list[str] | None = None
     favorite_character: str | None = None
+    # 送信時に null の日は「無制限」へ変更する意味になる (未変更ならフィールド自体を送らない)
     daily_limit_minutes: int | None = Field(default=None, ge=1, le=240)
+    user_type: UserType | None = None
 
 
 class ChildOut(BaseModel):
@@ -64,7 +69,8 @@ class ChildOut(BaseModel):
     birthday: str | None = None
     favorite_topics: list[str] = Field(default_factory=list)
     favorite_character: str | None = None
-    daily_limit_minutes: int
+    daily_limit_minutes: int | None  # None は無制限 (10-adult-expansion 22-2)
+    user_type: UserType = UserType.CHILD
 
     @classmethod
     def from_domain(cls, child: Child) -> ChildOut:
@@ -76,6 +82,7 @@ class ChildOut(BaseModel):
             favorite_topics=list(child.favorite_topics),
             favorite_character=child.favorite_character,
             daily_limit_minutes=child.daily_limit_minutes,
+            user_type=child.user_type,
         )
 
 
@@ -347,7 +354,7 @@ class ChildProgressOut(BaseModel):
     day: str
     today_mission: MissionOut | None = None
     used_seconds_today: int = 0
-    daily_limit_minutes: int = 0
+    daily_limit_minutes: int | None = None  # None は無制限 (10-adult-expansion 22-2)
     remaining_seconds: int | None = None
     missions_finished_today: int = 0
     missions_finished_total: int = 0
@@ -359,7 +366,7 @@ class DashboardChildOut(BaseModel):
     nickname: str
     today_mission_title: str | None = None
     used_seconds_today: int = 0
-    daily_limit_minutes: int = 0
+    daily_limit_minutes: int | None = None  # None は無制限 (10-adult-expansion 22-2)
     missions_finished_today: int = 0
     stamps_earned: int = 0
     interests: list[InterestOut] = Field(default_factory=list)

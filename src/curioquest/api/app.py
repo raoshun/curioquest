@@ -96,7 +96,7 @@ def _progress_of(store: DataStore, child: Child, day: str) -> ChildProgressOut:
         today_mission=MissionOut.from_domain(mission) if mission else None,
         used_seconds_today=used,
         daily_limit_minutes=limit,
-        remaining_seconds=max(limit * 60 - used, 0) if limit > 0 else None,
+        remaining_seconds=max(limit * 60 - used, 0) if limit is not None else None,
         missions_finished_today=sum(
             1 for result in results if to_utc_day(result.finished_at) == day
         ),
@@ -255,6 +255,7 @@ def create_app(components: AppComponents, learn_environments: object | None = No
             favorite_topics=body.favorite_topics,
             favorite_character=body.favorite_character,
             daily_limit_minutes=body.daily_limit_minutes,
+            user_type=body.user_type,
         )
         return ChildOut.from_domain(child)
 

@@ -26,12 +26,19 @@ from curioquest.domain.models import (
     Stamp,
     ThinkingRecord,
     ThinkingSignal,
+    UserType,
     new_id,
 )
 
 
 def _j(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def _limit_to_db(minutes: int | None) -> int:
+    """日次上限の DB 表現。NOT NULL 制約はそのままに、無制限 (None) を 0 で保存する
+    (10-adult-expansion 22-2)。読み出し側は 0 を None に戻す。"""
+    return 0 if minutes is None else minutes
 
 
 def _load_json(raw: str | None, default: Any) -> Any:
@@ -79,7 +86,8 @@ class DataStore:
         favorite_topics: list[str] | None = None,
         favorite_character: str | None = None,
         difficulty_profile: dict[str, int] | None = None,
-        daily_limit_minutes: int = 20,
+        daily_limit_minutes: int | None = 20,
+        user_type: UserType | str = UserType.CHILD,
     ) -> Child:
         child = Child(
             id=child_id or new_id("child"),
@@ -90,13 +98,14 @@ class DataStore:
             favorite_character=favorite_character,
             difficulty_profile=difficulty_profile or {},
             daily_limit_minutes=daily_limit_minutes,
+            user_type=UserType(user_type),
         )
         self.db.execute(
             """
             INSERT INTO children (
                 id, family_id, nickname, birthday, favorite_topics,
-                favorite_character, difficulty_profile, daily_limit_minutes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                favorite_character, difficulty_profile, daily_limit_minutes, user_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 child.id,
@@ -106,7 +115,8 @@ class DataStore:
                 _j(child.favorite_topics),
                 child.favorite_character,
                 _j(child.difficulty_profile),
-                child.daily_limit_minutes,
+                _limit_to_db(child.daily_limit_minutes),
+                child.user_type.value,
             ),
         )
         return child
@@ -134,6 +144,7 @@ class DataStore:
             "favorite_character",
             "difficulty_profile",
             "daily_limit_minutes",
+            "user_type",
         }
         unknown = set(patch) - allowed
         if unknown:
@@ -142,6 +153,10 @@ class DataStore:
             return self.get_child(child_id)
         columns, values = [], []
         for key, value in patch.items():
+            if key == "user_type":
+                value = UserType(value).value
+            elif key == "daily_limit_minutes":
+                value = _limit_to_db(value)
             columns.append(f"{key} = ?")
             values.append(_j(value) if key in {"favorite_topics", "difficulty_profile"} else value)
         values.append(child_id)
@@ -161,8 +176,11 @@ class DataStore:
             favorite_topics=_load_json(row["favorite_topics"], []),
             favorite_character=row["favorite_character"],
             difficulty_profile=_load_json(row["difficulty_profile"], {}),
-            daily_limit_minutes=row["daily_limit_minutes"],
+            daily_limit_minutes=(
+                None if row["daily_limit_minutes"] == 0 else row["daily_limit_minutes"]
+            ),
             created_at=row["created_at"],
+            user_type=UserType(row["user_type"]),
         )
 
     # -------------------------------------------------------------- character
