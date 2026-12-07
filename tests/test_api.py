@@ -364,14 +364,20 @@ def test_store_value_error_is_400(client: TestClient, monkeypatch: pytest.Monkey
 
 
 def test_pages_are_served_same_origin(client: TestClient) -> None:
-    """GET / (こどもホーム)・/parent (おとなエリア)・/curio (最小検証) を同源で返す。
+    """GET / (ホーム)・/parent (おとなエリア)・/curio (最小検証)・/learn を同源で返す。
 
     音声ターンは同源必須のため、ページと API が同じオリジンにあることをここで担保する。
     """
     home = client.get("/")
     assert home.status_code == 200
     assert home.headers["content-type"].startswith("text/html")
-    assert "CurioQuest こどもホーム" in home.text
+    assert "CurioQuest ホーム" in home.text
+    # ホームが 2つの学びモードの入口を持ち、選択肢は /api/modes から描画する (02-features 3-4)
+    assert "/api/modes" in home.text
+    assert '"/learn"' in home.text
+
+    learn = client.get("/learn")
+    assert learn.status_code == 200
 
     parent = client.get("/parent")
     assert parent.status_code == 200
