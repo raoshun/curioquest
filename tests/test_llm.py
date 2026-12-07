@@ -241,6 +241,10 @@ class TestPrompts:
         assert "{{" not in mission_prompt
         assert "imagination" in mission_prompt
 
+    def test_ミッション生成が特定の年齢層を対象にしない(self) -> None:
+        """お題のプロンプトを観客の年齢で固定しない (01-overview.md §2)。"""
+        assert "小学生" not in mission_system_prompt()
+
 
 class TestFakeLLM:
     def test_consumes_scripted_responses(self) -> None:
