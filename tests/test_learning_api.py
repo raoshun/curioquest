@@ -126,3 +126,55 @@ def test_unknown_session_returns_404(client: TestClient) -> None:
     assert resp.status_code == 404
     # DELETE は幂等（なければないで 204 で戻してよい。UI が二重に押せても壊れない)
     assert client.delete("/api/learning/sessions/nope").status_code == 204
+
+
+def _add_account(client: TestClient, child_id: str) -> dict[str, str]:
+    """テスト用アカウントを登録し、ヘッダを作る。"""
+    components = client.app.state.cq
+    components.store.create_child(components.family_id, f"テスト{child_id}", child_id=child_id)
+    return {"X-CurioQuest-Account": child_id}
+
+
+def test_unknown_account_header_returns_404(client: TestClient) -> None:
+    resp = client.get("/api/learning/materials", headers={"X-CurioQuest-Account": "ghost"})
+    assert resp.status_code == 404
+    assert "アカウント" in resp.json()["detail"]
+
+
+def test_sessions_scoped_by_account(client: TestClient) -> None:
+    haruka = _add_account(client, "acct-haruka")
+    ren = _add_account(client, "acct-ren")
+
+    created = client.post("/api/learning/sessions", headers=haruka)
+    assert created.status_code == 201
+    session_id = created.json()["id"]
+
+    # 生成したアカウントからは使える
+    assert client.get(f"/api/learning/sessions/{session_id}", headers=haruka).status_code == 200
+    run = client.post(
+        f"/api/learning/sessions/{session_id}/execute", json={"code": "1 + 1"}, headers=haruka
+    )
+    assert run.status_code == 200
+
+    # 他のアカウントからは存在しないのと同じ (404、存在は匂ませない)
+    assert (
+        client.get(f"/api/learning/sessions/{session_id}", headers=ren).status_code == 404
+    )
+    denied = client.post(
+        f"/api/learning/sessions/{session_id}/execute", json={"code": "1"}, headers=ren
+    )
+    assert denied.status_code == 404
+
+    # 匿名からも同様に見えない。他のアカウントからの削除も失敗し、セッションは残る
+    assert client.get(f"/api/learning/sessions/{session_id}").status_code == 404
+    assert client.delete(f"/api/learning/sessions/{session_id}", headers=ren).status_code == 404
+    assert client.get(f"/api/learning/sessions/{session_id}", headers=haruka).status_code == 200
+
+    # 持ち主なら削除できる
+    assert client.delete(f"/api/learning/sessions/{session_id}", headers=haruka).status_code == 204
+
+
+def test_anonymous_session_visible_without_header(client: TestClient) -> None:
+    """ヘッダなしで作った従来通りセッションは、ヘッダなしでそのまま使える。"""
+    session_id = client.post("/api/learning/sessions").json()["id"]
+    assert client.get(f"/api/learning/sessions/{session_id}").status_code == 200

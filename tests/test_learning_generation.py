@@ -687,3 +687,63 @@ def test_generator_gives_up_after_max_attempts() -> None:
     with pytest.raises(LessonValidationError, match="エラーが解消できませんでした"):
         CourseGenerator(structured, validator).generate(BRIEF, HISTORY, _syllabus_obj())
     assert len(attempts) == LESSON_ATTEMPTS
+
+
+def _generate_course(client: TestClient, headers: dict[str, str] | None = None) -> str:
+    """コース生成ジョブを回して courseId を返す。"""
+    created = client.post(
+        "/api/learning/courses",
+        json={"brief": BRIEF, "messages": HISTORY, "syllabus": _syllabus()},
+        headers=headers or {},
+    )
+    job = client.get(f"/api/learning/courses/jobs/{created.json()['jobId']}").json()
+    assert job["status"] == "done"
+    return str(job["courseId"])
+
+
+def test_generated_course_owned_by_account() -> None:
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    components = _database_components(structured)
+    client = TestClient(create_app(components))
+    components.store.create_child(components.family_id, "はるか", child_id="acct-haruka")
+    components.store.create_child(components.family_id, "れん", child_id="acct-ren")
+    headers = {"X-CurioQuest-Account": "acct-haruka"}
+
+    course_id = _generate_course(client, headers)
+
+    # 生成者.from は見える。匿名や他のアカウントには存在しないのと同じ
+    assert client.get(f"/api/learning/courses/{course_id}", headers=headers).status_code == 200
+    assert client.get(f"/api/learning/courses/{course_id}").status_code == 404
+    assert (
+        client.get(
+            f"/api/learning/courses/{course_id}",
+            headers={"X-CurioQuest-Account": "acct-ren"},
+        ).status_code
+        == 404
+    )
+
+    def visible_ids(hdr: dict[str, str] | None = None) -> list[str]:
+        resp = client.get("/api/learning/materials", headers=hdr or {})
+        return [item["id"] for item in resp.json()["materials"]]
+
+    assert course_id in visible_ids(headers)
+    assert course_id not in visible_ids()
+    assert course_id not in visible_ids({"X-CurioQuest-Account": "acct-ren"})
+
+
+def test_anonymous_course_visible_to_accounts() -> None:
+    """ヘッダなしで生成したコースは共有教材としてどのアカウントからも見える。"""
+    structured = FakeStructuredLLM([_lesson_cells(), _lesson_cells(), _lesson_cells()])
+    components = _database_components(structured)
+    client = TestClient(create_app(components))
+    components.store.create_child(components.family_id, "はるか", child_id="acct-haruka")
+
+    course_id = _generate_course(client)
+
+    resp = client.get(
+        "/api/learning/materials", headers={"X-CurioQuest-Account": "acct-haruka"}
+    )
+    assert course_id in [item["id"] for item in resp.json()["materials"]]
+    assert client.get(
+        f"/api/learning/courses/{course_id}", headers={"X-CurioQuest-Account": "acct-haruka"}
+    ).status_code == 200
