@@ -78,6 +78,29 @@ def test_healthz(client: TestClient) -> None:
     assert resp.json() == {"status": "ok"}
 
 
+def test_学びモード一覧を年齢と無関係に渡す(client: TestClient) -> None:
+    resp = client.get("/api/modes")
+    assert resp.status_code == 200
+    modes = resp.json()
+    assert [m["id"] for m in modes] == ["dialogue", "programming"]
+    assert [m["display_name"] for m in modes] == [
+        "対話形式の学びモード",
+        "プログラミング学習モード",
+    ]
+    for mode in modes:
+        assert mode["description"]
+        assert mode["path"].startswith("/")
+        assert client.get(mode["path"]).status_code == 200
+
+
+def test_モード一覧はアカウントに左右されない(client: TestClient) -> None:
+    before = client.get("/api/modes").json()
+    make_child(client, "さいりん")
+    assert client.get("/api/modes").json() == before
+    # 年齢の登録有無でも変わらない（生年月日は会話レベルの参考材料のみ: 02-features 4-4）
+    assert all("age" not in mode and "available" not in mode for mode in before)
+
+
 def test_children_crud_round_trip(client: TestClient) -> None:
     assert client.get("/api/children").json() == []
     child = make_child(client)
@@ -341,14 +364,20 @@ def test_store_value_error_is_400(client: TestClient, monkeypatch: pytest.Monkey
 
 
 def test_pages_are_served_same_origin(client: TestClient) -> None:
-    """GET / (こどもホーム)・/parent (おとなエリア)・/curio (最小検証) を同源で返す。
+    """GET / (ホーム)・/parent (おとなエリア)・/curio (最小検証)・/learn を同源で返す。
 
     音声ターンは同源必須のため、ページと API が同じオリジンにあることをここで担保する。
     """
     home = client.get("/")
     assert home.status_code == 200
     assert home.headers["content-type"].startswith("text/html")
-    assert "CurioQuest こどもホーム" in home.text
+    assert "CurioQuest ホーム" in home.text
+    # ホームが 2つの学びモードの入口を持ち、選択肢は /api/modes から描画する (02-features 3-4)
+    assert "/api/modes" in home.text
+    assert '"/learn"' in home.text
+
+    learn = client.get("/learn")
+    assert learn.status_code == 200
 
     parent = client.get("/parent")
     assert parent.status_code == 200

@@ -55,14 +55,15 @@ from curioquest.engine.scenarios import (
 from curioquest.engine.topics import detect_topics
 from curioquest.llm.base import ChatMessage, LLMError, LLMProvider, ThinkingEvaluation
 from curioquest.llm.structured import StructuredLLM
+from curioquest.utils.dates import age_from_birthday
 
 # シナリオの続き生成専用システムプロンプト (09-conversation-scenario 21-5)。
 # キャラクター人設プロンプトに続けて、ContinuationPlan の形だけを要求する。
 _CONTINUATION_SYSTEM = (
-    "こどもとの会話の続きを組み立てる補助です。与える会話の続きとして、"
+    "利用者とのはなしの続きを組み立てる補助です。与える会話の続きとして、"
     "キャラクターがこれから話す内容を ContinuationPlan で出力してください。"
-    "beats には 1 ビート 1 文の短いこども向け発話を 1〜4 個並べ、"
-    "follow_up には最後に必ず子どもへ問い返す 1 文を入れます。"
+    "beats には 1 ビート 1 文のやさしい発話を 1〜4 個並べ、"
+    "follow_up には最後に必ず相手へ問い返す 1 文を入れます。"
     "安全で前向きな話題に限定し、危険なまねをさせたり怖がらせたりする文は書かないでください。"
 )
 
@@ -884,8 +885,14 @@ class DialogueEngine:
             character.system_prompt,
             "",
             f"いま考えてもらうミッション：{mission.title}",
-            f"子どもへの問いかけ：{mission.initial_question}",
+            f"ミッションの問いかけ：{mission.initial_question}",
             f"話している相手：{child.nickname}さん",
+        ]
+        # 年齢は言葉づかいの参考材料。ここでモードや内容の可否は変えない
+        age = age_from_birthday(child.birthday)
+        if age is not None:
+            lines.append(f"相手の年齢の目安：{age}歳（言葉づかいの手がかり。内容の制限には使わない）")
+        lines += [
             "",
             f"現在の対話状態：{state}。{_STATE_INSTRUCTIONS[state]}",
             "前の発言で示した状態には戻らず、上の現在の状態の指示だけ守ってください。",

@@ -608,20 +608,24 @@ class GeneratedCourses:
         self.max_courses = max_courses
         self._materials = materials
         self._mem: dict[str, Course] = {}  # materials 未指定時のフォールバック
+        self._mem_owner: dict[str, str | None] = {}
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
 
     # -- コース ---------------------------------------------------------------
 
-    def add(self, course: Course) -> str:
+    def add(self, course: Course, owner: str | None = None) -> str:
         course_id = f"c-{secrets.token_urlsafe(6)}"
         if self._materials is not None:
-            self._materials.save(course_id, course)
+            self._materials.save(course_id, course, owner=owner)
             return course_id
         with self._lock:
             while len(self._mem) >= self.max_courses:
-                self._mem.pop(next(iter(self._mem)))
+                oldest = next(iter(self._mem))
+                self._mem.pop(oldest)
+                self._mem_owner.pop(oldest, None)
             self._mem[course_id] = course
+            self._mem_owner[course_id] = owner
         return course_id
 
     def get(self, course_id: str) -> Course | None:
@@ -630,10 +634,17 @@ class GeneratedCourses:
         with self._lock:
             return self._mem.get(course_id)
 
-    def list_materials(self) -> list[dict[str, Any]]:
+    def owner_of(self, course_id: str) -> str | None:
+        """コースの生成アカウント。未登録なら None。"""
+        if self._materials is not None:
+            return self._materials.owner_of(course_id)
+        with self._lock:
+            return self._mem_owner.get(course_id)
+
+    def list_materials(self, viewer: str | None = None) -> list[dict[str, Any]]:
         if self._materials is None:
             return []
-        return self._materials.list()
+        return self._materials.list(viewer=viewer)
 
     # -- ジョブ ---------------------------------------------------------------
 

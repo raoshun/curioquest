@@ -27,6 +27,7 @@ from curioquest.api.schemas import (
     DashboardChildOut,
     DashboardOut,
     InterestOut,
+    LearningModeOut,
     MemoryOut,
     MessageIn,
     MissionHistoryOut,
@@ -55,6 +56,7 @@ from curioquest.api.voice import add_voice_routes
 from curioquest.audio import CachingTts
 from curioquest.db.store import DataStore, NotFound
 from curioquest.domain.models import Child, MemoryType, Mission
+from curioquest.domain.modes import LEARNING_MODES
 from curioquest.engine import DailyLimitExceeded, SessionClosed, UnknownCandidate
 from curioquest.llm import LLMError
 from curioquest.utils.dates import to_utc_day
@@ -238,6 +240,11 @@ def create_app(components: AppComponents, learn_environments: object | None = No
         """生存確認(コンテナのヘルスチェック用)。DB には触れない。"""
         assert _cq(request) is not None
         return {"status": "ok"}
+
+    @app.get(f"{API}/modes", response_model=list[LearningModeOut])
+    def list_learning_modes() -> list[LearningModeOut]:
+        """学びモード一覧(02-features 3-4)。アカウントの年齢や種別で中身を変えない。"""
+        return [LearningModeOut.from_domain(info) for info in LEARNING_MODES]
 
     @app.get(f"{API}/children", response_model=list[ChildOut])
     def list_children(request: Request) -> list[ChildOut]:

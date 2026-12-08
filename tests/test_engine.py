@@ -53,6 +53,23 @@ def start(
     return kid, engine, result
 
 
+def test_生年月日を知っているときは年齢の目安だけを会話へ添える(store: DataStore) -> None:
+    """年齢は言葉づかいの参考材料。モードの開放や制限には使わない (01-overview.md §2)。"""
+    today = date.today()
+    birthday = today.replace(year=today.year - 13).isoformat()
+    llm = FakeLLM(responses=["ふしぎの探究を始めよう"])
+    start(store, llm, child_kwargs={"birthday": birthday})
+    system = llm.calls[0]["messages"][0].content
+    assert "相手の年齢の目安：13歳" in system
+
+
+def test_生年月日なしの会話では年齢にふれない(store: DataStore) -> None:
+    llm = FakeLLM(responses=["ふしぎの探究を始めよう"])
+    start(store, llm, child_kwargs={"birthday": None})
+    system = llm.calls[0]["messages"][0].content
+    assert "年齢" not in system
+
+
 def test_start_session_generates_intro_and_moves_to_question(store: DataStore) -> None:
     llm = FakeLLM(responses=["ふしぎの探究を始めよう"])
     kid, engine, result = start(store, llm)

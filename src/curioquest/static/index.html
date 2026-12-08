@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CurioQuest こどもホーム</title>
+<title>CurioQuest ホーム</title>
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
@@ -54,22 +54,22 @@
 </style>
 </head>
 <body>
-<!-- CurioQuest こどもホーム。子ども向け操作は PIN なし、保護者画面は PIN で守る (02-features 3-3)。 -->
+<!-- CurioQuest ホーム。アカウント選択と学びモードの選択は PIN なし、保護者画面は PIN で守る (02-features 3-3)。 -->
 <h1 id="pageTitle">CurioQuest</h1>
 
-<!-- ============ こどもホーム (F01 3-3: 起動時に子を選ぶ) ============ -->
+<!-- ============ ホーム (F01 3-3: 起動時にアカウントを選ぶ) ============ -->
 <section id="homeView">
   <div class="card" id="childPickCard">
-    <h2>だれが つかう?</h2>
+    <h2>だれが まなぶ?</h2>
     <div class="chips" id="childChips"></div>
     <div class="row" style="margin-top:0.6rem">
-      <button id="addChildBtn">はじめての こどもを とうろく</button>
+      <button id="addChildBtn">はじめての アカウントを とうろく</button>
     </div>
     <div class="status" id="childPickStatus"></div>
   </div>
 
   <div class="card" id="newChildCardHidden" hidden>
-    <h2>こどもを とうろく</h2>
+    <h2>アカウントを とうろく</h2>
     <div class="pinbox">
       <label>nickname <input type="text" id="newName" maxlength="40" placeholder="ゆい"></label>
       <label>たんじょうび (任意) <input type="date" id="newBirthday"></label>
@@ -85,9 +85,14 @@
   <div id="homeCard" class="card" hidden>
     <div class="row" style="justify-content:space-between">
       <h2 id="homeName" style="margin:0"></h2>
-      <button id="switchBtn" class="small">こどもの こうかん</button>
+      <button id="switchBtn" class="small">アカウントの こうかん</button>
     </div>
-    <div class="card" style="background:#fff8ec;margin-top:0.7rem">
+    <div class="card" style="background:#eef6ff;margin-top:0.7rem">
+      <h2>まなびかたを えらんでね</h2>
+      <div class="row" id="modeChips"></div>
+      <p class="status">どちらも おんなじ アカウントを つかうよ</p>
+    </div>
+    <div class="card" style="background:#fff8ec">
       <h2>きょうの ミッション</h2>
       <p id="missionTitle" style="margin:0.2rem 0">よみこみ中…</p>
       <p class="status" id="missionQuestion"></p>
@@ -98,7 +103,6 @@
       <p id="timeText" style="margin:0.2rem 0"></p>
     </div>
     <div class="row">
-      <button class="primary big" id="startBtn">はなして たのしむ</button>
       <button id="stampsBtn">きみの スタンプ</button>
       <button id="diaryBtn" title="自分のことは自分で終われる。きみが やめる まで やめないよ">やすむ</button>
     </div>
@@ -156,7 +160,7 @@
 const $ = (id) => document.getElementById(id);
 const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
 // candidates: サーバーが返した定型文の候補 (Issue #7)。freeSpeech はマイクで自由に話せるようにしたかどうか
-const state = { childId: null, child: null, session: null, candidates: [], freeSpeech: false };
+const state = { childId: null, child: null, session: null, candidates: [], freeSpeech: false, modes: [] };
 const api = async (path, opts = {}) => {
   const res = await fetch(`/api${opts.v1 === false ? "" : ""}${path}`, { headers: { "Content-Type": "application/json" }, ...opts });
   return res;
@@ -192,7 +196,7 @@ async function loadChildren() {
   const wrap = $("childChips");
   wrap.textContent = "";
   if (kids.length === 0) {
-    set("childPickStatus", "まずは こどもを とうろくしてね");
+    set("childPickStatus", "まずは アカウントを とうろくしてね");
     return;
   }
   for (const k of kids) {
@@ -209,12 +213,48 @@ async function selectChild(id) {
   try {
     state.child = await get(`/children/${id}`);
   } catch (err) { set("homeStatus", `えらぶことが できなかった: ${err.message}`); return; }
+  // アカウントを覚えておく: /learn などほかのページが X-CurioQuest-Account で使う
+  localStorage.setItem("curioquest.account", JSON.stringify({ id: state.child.id, nickname: state.child.nickname }));
   $("childPickCard").hidden = true;
   $("newChildCardHidden").hidden = true;
   $("homeCard").hidden = false;
   $("homeName").textContent = `${state.child.nickname} さん`;
   await refreshHome();
 }
+// ---- 学びモード (F01 3-4: アカウント選定のあとにモードを選ぶ。年齢で選択肢を変えない) ----
+// /api/modes が返す一覧を描画する。取得に失敗しても、ホームを止めないよう既定の2モードを置く。
+const MODE_FALLBACK = [
+  { id: "dialogue", short_label: "はなして まなぶ", path: "/", icon: "🎙️" },
+  { id: "programming", short_label: "プログラミング", path: "/learn", icon: "🐍" }
+];
+async function loadModes() {
+  let modes;
+  try {
+    modes = await get("/modes");
+  } catch {
+    modes = MODE_FALLBACK;
+  }
+  if (!modes || modes.length === 0) modes = MODE_FALLBACK;
+  state.modes = modes;
+  const wrap = $("modeChips");
+  wrap.textContent = "";
+  for (const m of modes) {
+    const b = document.createElement("button");
+    b.className = m.id === "dialogue" ? "primary big" : "big";
+    b.dataset.mode = m.id;
+    b.title = m.display_name;
+    b.textContent = `${m.icon} ${m.short_label}`;
+    wrap.appendChild(b);
+  }
+}
+function dialogueBtn() { return $("modeChips").querySelector('[data-mode="dialogue"]'); }
+$("modeChips").addEventListener("click", (ev) => {
+  const mode = (state.modes || []).find((m) => m.id === ev.target?.dataset?.mode);
+  if (!mode) return;
+  if (mode.id === "dialogue") startSession();
+  else window.location.href = mode.path; // プログラミング学習モードへ (画面 /learn)
+});
+
 async function refreshHome() {
   setStatus(`progress: loading…`);
   try {
@@ -228,7 +268,7 @@ async function refreshHome() {
     $("timeText").textContent =
       `けさから ${Math.floor(prog.used_seconds_today / 60)}ふん つかって / 一日 ${prog.daily_limit_minutes}ふんまで / のこれる ${Math.ceil(remain / 60)}ふん`;
     set("homeStatus", prog.remaining_seconds === 0 ? "きょうの じかんを ぜんぶ つかっちゃったよ。あした また あそぼう!" : "");
-    $("startBtn").disabled = prog.remaining_seconds === 0;
+    if (dialogueBtn()) dialogueBtn().disabled = prog.remaining_seconds === 0;
   } catch (err) { set("homeStatus", `きょうの ようす が とれなかった: ${err.message}`); }
 }
 function setStatus(t) { const s = $("timeText"); if (s) s.title = t; }
@@ -250,13 +290,13 @@ $("newChildSave").addEventListener("click", async () => {
 $("switchBtn").addEventListener("click", () => {
   $("homeCard").hidden = true;
   $("childPickCard").hidden = false;
-  $("childPickStatus").textContent = "こどもを えらんでね";
+  $("childPickStatus").textContent = "アカウントを えらんでね";
 });
 
-// ---- はなす ----
-$("startBtn").addEventListener("click", async () => {
+// ---- はなす (対話形式の学びモード) ----
+async function startSession() {
   set("homeStatus", "きょうの ぎもんを よんで、おはなしを はじめるよ…(じかんが かかる ことが あるよ)");
-  $("startBtn").disabled = true;
+  if (dialogueBtn()) dialogueBtn().disabled = true;
   try {
     state.session = await post("/sessions", { child_id: state.childId });
     show("talkView");
@@ -270,9 +310,9 @@ $("startBtn").addEventListener("click", async () => {
       : "マイクでも あいことばでも おしえられるよ");
   } catch (err) {
     set("homeStatus", `はじめることが できなかった: ${err.message}`);
-    $("startBtn").disabled = false;
+    if (dialogueBtn()) dialogueBtn().disabled = false;
   }
-});
+}
 $("endTalkBtn").addEventListener("click", endTalk);
 async function endTalk() {
   if (state.session) {
@@ -561,7 +601,10 @@ function encodeWav(pcm, rate) {
 // ---- 保護者エリア ----
 $("parentBtn").addEventListener("click", () => { window.location.href = "/parent"; });
 
-document.addEventListener("DOMContentLoaded", () => { loadChildren().catch((e) => set("childPickStatus", `ようすを とれなかったよ: ${e.message}`)); });
+document.addEventListener("DOMContentLoaded", () => {
+  loadModes();
+  loadChildren().catch((e) => set("childPickStatus", `ようすを とれなかったよ: ${e.message}`));
+});
 window.selectChild = selectChild; // devtools からも選べるようにする
 </script>
 </body>

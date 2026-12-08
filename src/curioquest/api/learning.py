@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from curioquest.api.deps import API, AppComponents, cq
+from curioquest.db.store import NotFound
 from curioquest.learn import SKLEARN_COURSE, CellResult
 from curioquest.learn.advisor import LearningAdvisor
 from curioquest.learn.coursegen import (
@@ -135,8 +136,12 @@ def add_learning_routes(
         return SKLEARN_COURSE.to_dict()
 
     @app.get(f"{API}/learning/materials")
-    def learning_materials() -> dict:
-        """復習できる教材一覧。scikit-learn の静态コースを先頭に返す。"""
+    def learning_materials(request: Request) -> dict:
+        """復習できる教材一覧。scikit-learn の静态コースを先頭に返す。
+
+        利用アカウント (ヘッダ) の場合はそのアカウントの教材 + 共有教材、
+        無しの場合は共有教材 (レガシー含む) のみを返す。
+        """
         static_entry = {
             "id": "static",
             "title": SKLEARN_COURSE.title,
@@ -146,7 +151,8 @@ def add_learning_routes(
             "createdAt": None,
             "static": True,
         }
-        return {"materials": [static_entry, *generated_courses.list_materials()]}
+        materials = generated_courses.list_materials(viewer=_account(request))
+        return {"materials": [static_entry, *materials]}
 
     @app.post(f"{API}/learning/advisor")
     async def learning_advisor(body: AdvisorIn, request: Request) -> dict:
@@ -206,6 +212,7 @@ def add_learning_routes(
     ) -> dict[str, str]:
         """会話で確定したシラバスをもとにレッスン生成ジョブを開始する。"""
         structured = _require_structured(request)
+        owner = _account(request)
         job = generated_courses.new_job()
         history = [message.model_dump() for message in body.messages]
         validator = lesson_validator or KernelLessonValidator(
@@ -221,6 +228,7 @@ def add_learning_routes(
             body.syllabus,
             validator,
             cq(request).search,
+            owner,
         )
         return {"jobId": job.id}
 
@@ -232,14 +240,19 @@ def add_learning_routes(
         return payload
 
     @app.get(f"{API}/learning/courses/{{course_id}}")
-    def learning_course_get(course_id: str) -> dict:
+    def learning_course_get(course_id: str, request: Request) -> dict:
         course = generated_courses.get(course_id)
-        if course is None:
+        # 他アカウントの教材は「見つからない」扱い (存在を教えない)
+        visible = course is not None and _is_visible(
+            generated_courses.owner_of(course_id), _account(request)
+        )
+        if not visible:
             raise HTTPException(status_code=404, detail="コースが見つかりません")
         return course.to_dict()
 
     @app.post(f"{API}/learning/sessions", status_code=201)
-    def learning_session_create(body: SessionIn | None = None) -> dict:
+    def learning_session_create(request: Request, body: SessionIn | None = None) -> dict:
+        owner = _account(request)
         library = (body.library or "").strip() if body is not None else ""
         if library:
             resolved = environments.resolve(library)
@@ -249,10 +262,10 @@ def add_learning_routes(
                     detail=f"{library} の実行環境がまだありません。画面の案内で用意してね",
                 )
             session = sessions.create(
-                executable=resolved.executable, environment=resolved.environment
+                executable=resolved.executable, environment=resolved.environment, owner=owner
             )
         else:
-            session = sessions.create()
+            session = sessions.create(owner=owner)
         logger.info("学習セッション開始 id=%s 環境=%s", session.id, session.environment)
         return session.to_dict()
 
@@ -295,16 +308,47 @@ def add_learning_routes(
 
     @app.delete(f"{API}/learning/sessions/{{session_id}}", status_code=204)
     def learning_session_delete(session_id: str, request: Request) -> None:
+        # 冪等に保つ: 存在しない ID は黙って 204。他のアカウントのセッションだけ 404。
+        session = sessions.get(session_id)
+        if session is None:
+            return
+        if not _is_visible(session.owner, _account(request)):
+            raise HTTPException(status_code=404, detail=_SESSION_MISSING)
         sessions.delete(session_id)
 
 
+# 利用アカウントを示すリクエストヘッダ。値は children.id (アカウント)。
+ACCOUNT_HEADER = "X-CurioQuest-Account"
+
+_SESSION_MISSING = "セッションが見つからないよ。ページを再読み込みしてね"
+
+
+def _account(request: Request) -> str | None:
+    """ヘッダから利用アカウントを解決する。未指定なら None (匿名扱い)。
+
+    未登録の ID は 404。存在しないアカウントへリソースを紐づけないようにする。
+    """
+    raw = request.headers.get(ACCOUNT_HEADER, "").strip()
+    if not raw:
+        return None
+    try:
+        cq(request).store.get_child(raw)
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail="アカウントが見つかりません") from exc
+    return raw
+
+
+def _is_visible(owner: str | None, viewer: str | None) -> bool:
+    """リソースの閲覧可否。共有 (owner None) は誰でも、それ以外は生成アカウントのみ。"""
+    return owner is None or owner == viewer
+
+
 def _require_session(request: Request, session_id: str):
-    """存在しないセッション ID なら 404（作り直しを促す日本語メッセージ付き）。"""
+    """存在しない・他アカウントのセッション ID は 404。作り直しを促すメッセージ付き。"""
     sessions: LearningSessions = request.app.state.learning_sessions
     session = sessions.get(session_id)
-    if session is None:
-        detail = "セッションが見つからないよ。ページを再読み込みしてね"
-        raise HTTPException(status_code=404, detail=detail)
+    if session is None or not _is_visible(session.owner, _account(request)):
+        raise HTTPException(status_code=404, detail=_SESSION_MISSING)
     return session
 
 
@@ -397,6 +441,7 @@ def _generate_course_job(
     syllabus: SyllabusOutput,
     validator: LessonValidator | None = None,
     search: WebSearchProvider | None = None,
+    owner: str | None = None,
 ) -> None:
     def update_progress(done: int, total: int, stage: str) -> None:
         courses.update_job(job, done=done, total=total, stage=stage)
@@ -405,7 +450,7 @@ def _generate_course_job(
         course = CourseGenerator(structured, validator, search).generate(
             brief, history, syllabus, update_progress
         )
-        course_id = courses.add(course)
+        course_id = courses.add(course, owner=owner)
         courses.update_job(job, status="done", course_id=course_id, stage="完了")
     except LLMError as exc:
         logger.warning("学習コース生成に失敗 job_id=%s: %s", job.id, exc)

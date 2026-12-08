@@ -79,3 +79,11 @@ def test_default_prompts_include_dialogue_rules() -> None:
     for character in store.list_characters():
         assert "すぐに答えを教えない" in character.system_prompt
         assert "秘密を" in character.system_prompt  # 秘密の約束を禁止 (05-safety)
+
+
+def test_default_prompts_do_not_fix_an_audience_age() -> None:
+    """キャラクター人設を観客の年齢で固定しない (01-overview.md §2)。"""
+    store = _store()
+    seed_default_data(store)
+    for character in store.list_characters():
+        assert "小学生" not in character.system_prompt

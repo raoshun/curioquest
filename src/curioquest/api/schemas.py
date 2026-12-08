@@ -21,6 +21,7 @@ from curioquest.domain.models import (
     Stamp,
     ThinkingRecord,
 )
+from curioquest.domain.modes import LearningModeInfo
 from curioquest.engine import DialogueCandidate, ScenarioTurn, TurnResult, candidates_for_state
 
 
@@ -76,6 +77,28 @@ class ChildOut(BaseModel):
             favorite_topics=list(child.favorite_topics),
             favorite_character=child.favorite_character,
             daily_limit_minutes=child.daily_limit_minutes,
+        )
+
+
+class LearningModeOut(BaseModel):
+    """学びモード1件(02-features 3-4)。どのアカウントにも同じ内容を返す。"""
+
+    id: str
+    display_name: str
+    short_label: str
+    description: str
+    path: str
+    icon: str
+
+    @classmethod
+    def from_domain(cls, info: LearningModeInfo) -> LearningModeOut:
+        return cls(
+            id=str(info.id),
+            display_name=info.display_name,
+            short_label=info.short_label,
+            description=info.description,
+            path=info.path,
+            icon=info.icon,
         )
 
 

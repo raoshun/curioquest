@@ -153,9 +153,22 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 
 -- Python ライブラリ実習: 動的生成した教材 (コース全体を JSON で保存し復習できるようにする)
 CREATE TABLE IF NOT EXISTS learning_materials (
-    id          TEXT PRIMARY KEY,
-    title       TEXT NOT NULL,
-    description TEXT NOT NULL,
-    data        TEXT NOT NULL, -- Course.to_dict() の JSON
-    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    id             TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    description    TEXT NOT NULL,
+    data           TEXT NOT NULL, -- Course.to_dict() の JSON
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    owner_child_id TEXT REFERENCES children (id) ON DELETE SET NULL
+    -- 生成したアカウント。NULL は linkage 導入以前のレガシーデータで、全アカウントから参照できる
+);
+
+-- アカウント単位の機能状態 (汎用)。feature は機能識別子 (例: learn)。
+-- 各機能のアカウント個別設定・下書きなどを JSON 値で保存する。機能専用テーブルはこの派生として追加する。
+CREATE TABLE IF NOT EXISTS feature_states (
+    child_id   TEXT NOT NULL REFERENCES children (id) ON DELETE CASCADE,
+    feature    TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL, -- JSON 値
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (child_id, feature, key)
 );

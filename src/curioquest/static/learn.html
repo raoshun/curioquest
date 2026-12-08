@@ -101,10 +101,11 @@
 <body>
 <header>
   <h1>📓 CurioQuest まなぶ <span style="font-weight:normal;font-size:.9rem">Python ライブラリ実習</span></h1>
+  <span class="who" id="accountInfo"></span>
   <span class="who" id="sessionInfo">ようこそ！</span>
   <button id="backBtn" hidden>← 教材一覧</button>
   <button id="resetBtn" title="変数をすべて消してレッスン1からやり直す" hidden>🔄 リセット</button>
-  <a href="/"><button title="こどもホームへ戻る">🏠 ホーム</button></a>
+  <a href="/"><button title="ホームへ戻る (プログラミング学習モード)">🏠 ホーム</button></a>
 </header>
 
 <div id="layout">
@@ -142,6 +143,26 @@
 "use strict";
 // ---- 状態 ----
 const API = "/api/learning";
+// 使用中のアカウント。ホーム (/) で選ぶと localStorage にはいり、
+// すべての API リクエストを X-CurioQuest-Account ヘッダで送る。
+const ACCOUNT_KEY = "curioquest.account";
+function currentAccount() {
+  try { return JSON.parse(localStorage.getItem(ACCOUNT_KEY) || "null"); } catch { return null; }
+}
+function accountHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  const a = currentAccount();
+  if (a && a.id) headers["X-CurioQuest-Account"] = a.id;
+  return headers;
+}
+function renderAccountInfo() {
+  const el = document.getElementById("accountInfo");
+  const a = currentAccount();
+  el.textContent = a && a.id
+    ? "使用中: " + (a.nickname || "") + " さん"
+    : "アカウント未選択（🏠 ホームで えらんでね）";
+}
+renderAccountInfo();
 // 教材ごとにカーネルセッションを持つ (ライブラリ別の venv で動くため共有できない)。
 const SESSION_KEY_PREFIX = "curioquest.learn.session:";
 let course = null;          // カリキュラム (GET /curriculum)
@@ -208,10 +229,17 @@ function renderMarkdown(src) {
 
 // ---- API 呼び出し ----
 async function api(path, opts) {
-  const res = await fetch(path, opts);
+  const res = await fetch(path, Object.assign({}, opts, {
+    headers: accountHeaders(opts && opts.headers ? Object.assign({}, opts.headers) : {}),
+  }));
   if (!res.ok) {
     let detail = res.status + " " + res.statusText;
     try { const j = await res.json(); if (j.detail) detail = j.detail; } catch (e) { /* ignore */ }
+    if (res.status === 404 && String(detail).includes("アカウントが見つかりません")) {
+      // ホーム側でアカウントが消えていたら、記憶を消して未選択に戻す
+      localStorage.removeItem(ACCOUNT_KEY);
+      renderAccountInfo();
+    }
     const err = new Error(detail);
     err.status = res.status;
     throw err;
@@ -289,7 +317,7 @@ function createStreamingMessage() {
 async function streamLearningTurn(url, body, bubble) {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: accountHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
   if (!res.ok) {

@@ -23,6 +23,8 @@ class KernelSession:
     kernel: PythonKernel = field(default_factory=PythonKernel)
     # カーネルが属する実行環境 ("default" or ライブラリ別 venv 名)。
     environment: str = "default"
+    # セッションを作成したアカウント (child_id)。None は無アカウント利用。
+    owner: str | None = None
     cell_count: int = 0
     created_at: float = field(default_factory=time.time)
     last_used_at: float = field(default_factory=time.time)
@@ -47,10 +49,14 @@ class LearningSessions:
         self._sessions: dict[str, KernelSession] = {}
         self._lock = threading.Lock()
 
-    def create(self, executable: str | None = None, environment: str = "default") -> KernelSession:
+    def create(
+        self, executable: str | None = None, environment: str = "default", owner: str | None = None
+    ) -> KernelSession:
         self.gc()
         kernel = PythonKernel(executable=executable) if executable else PythonKernel()
-        session = KernelSession(id=secrets.token_urlsafe(8), kernel=kernel, environment=environment)
+        session = KernelSession(
+            id=secrets.token_urlsafe(8), kernel=kernel, environment=environment, owner=owner
+        )
         with self._lock:
             self._sessions[session.id] = session
         return session
