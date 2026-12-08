@@ -745,6 +745,44 @@ class DataStore:
         )
         return self.get_used_seconds(child_id, day)
 
+    # ------------------------------------------------------------ feature state
+
+    def get_feature_state(self, child_id: str, feature: str, key: str, default: Any = None) -> Any:
+        """アカウント単位の機能状態を読む。なければ default。"""
+        row = self.db.query_one(
+            "SELECT value FROM feature_states WHERE child_id = ? AND feature = ? AND key = ?",
+            (child_id, feature, key),
+        )
+        return json.loads(row["value"]) if row else default
+
+    def set_feature_state(self, child_id: str, feature: str, key: str, value: Any) -> None:
+        self.db.execute(
+            """
+            INSERT INTO feature_states (child_id, feature, key, value) VALUES (?, ?, ?, ?)
+            ON CONFLICT (child_id, feature, key) DO UPDATE SET
+                value = excluded.value, updated_at = datetime('now')
+            """,
+            (child_id, feature, key, _j(value)),
+        )
+
+    def delete_feature_state(self, child_id: str, feature: str, key: str) -> None:
+        self.db.execute(
+            "DELETE FROM feature_states WHERE child_id = ? AND feature = ? AND key = ?",
+            (child_id, feature, key),
+        )
+
+    def list_feature_states(self, child_id: str, feature: str) -> dict[str, Any]:
+        """ある機能について、そのアカウントが持つ状態を key → value で返す。"""
+        rows = self.db.query(
+            """
+            SELECT key, value FROM feature_states
+            WHERE child_id = ? AND feature = ?
+            ORDER BY key
+            """,
+            (child_id, feature),
+        )
+        return {row["key"]: json.loads(row["value"]) for row in rows}
+
     # ----------------------------------------------------------------- delete
 
     def delete_history_for_child(self, child_id: str) -> None:
