@@ -213,6 +213,8 @@ async function selectChild(id) {
   try {
     state.child = await get(`/children/${id}`);
   } catch (err) { set("homeStatus", `えらぶことが できなかった: ${err.message}`); return; }
+  // アカウントを覚えておく: /learn などほかのページが X-CurioQuest-Account で使う
+  localStorage.setItem("curioquest.account", JSON.stringify({ id: state.child.id, nickname: state.child.nickname }));
   $("childPickCard").hidden = true;
   $("newChildCardHidden").hidden = true;
   $("homeCard").hidden = false;
